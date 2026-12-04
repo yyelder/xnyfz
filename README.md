@@ -156,6 +156,3 @@ npm run build        # vite build + electron-builder（Windows NSIS 安装包）
 ```
 
 输出位于 `dist_electron/`。图标、签名等配置见 `package.json` 的 `build` 字段。
-#   x n y f z 
- 
- 
