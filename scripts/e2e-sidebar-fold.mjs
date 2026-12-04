@@ -50,8 +50,9 @@ const sidebarState = () =>
         bodyVisible: visible(body),
         mineCollapsed: q(`.mine-head[data-mine="${key}"]`)?.classList.contains('collapsed'),
         mineVisible: visible(mineBody),
-        builtinTitles: body ? qa(':scope > .course-item .name', body).map((e) => e.textContent.trim()) : [],
-        mineTitles: mineBody ? qa('.course-item.user .name', mineBody).map((e) => e.textContent.trim()) : [],
+        // 标题取 .title-text（.name 里还包含「官 / 我的」归属徽标）
+        builtinTitles: body ? qa(':scope > .course-item .title-text', body).map((e) => e.textContent.trim()) : [],
+        mineTitles: mineBody ? qa('.course-item.user .title-text', mineBody).map((e) => e.textContent.trim()) : [],
         mineIds: mineBody ? qa('.course-item.user', mineBody).map((e) => e.getAttribute('data-course-id')) : [],
       };
     };

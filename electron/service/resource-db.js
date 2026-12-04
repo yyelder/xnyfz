@@ -35,7 +35,25 @@ class ResourceDb {
 
     if (needsSeed) {
       this.importBuiltin();
+    } else {
+      // 版本未变也要保证内置元件类型齐全：新增类型（如 terminal_node）时
+      // 若忘记提升版本，旧库不会重新 seed，桌面端就会缺符号/双击端子失效。
+      this.syncBuiltinTypes();
     }
+  }
+
+  /**
+   * 增量补齐内置元件类型（不覆盖用户已有定义）。
+   * 只按 id 追加缺失项，避免升级时丢失用户在资源库里的自定义内容。
+   */
+  syncBuiltinTypes() {
+    const current = Array.isArray(this.data.device_types) ? this.data.device_types : [];
+    const known = new Set(current.map((t) => t.id));
+    const missing = (this.seeds.deviceTypes || []).filter((t) => !known.has(t.id));
+    if (!missing.length) return false;
+    this.data.device_types = [...current, ...missing];
+    this.persist();
+    return true;
   }
 
   load() {
@@ -72,7 +90,10 @@ class ResourceDb {
     return {
       deviceTypes: this.data.device_types,
       circuits: this.data.circuits,
+      // 与网页端 api.js 的 meta 契约保持一致：source 标明数据来源的两端语义，
+      // seedVersion / updatedAt / counts 两端都提供，网页端不再输出 __debug 调试字段。
       meta: {
+        source: 'desktop',
         seedVersion: this.data.seedVersion,
         updatedAt: this.data.updatedAt,
         counts: { circuits: this.data.circuits.length, deviceTypes: this.data.device_types.length },
@@ -83,21 +104,34 @@ class ResourceDb {
   saveCircuit(doc) {
     if (!doc || !doc.id) throw new Error('电路数据缺少 id');
     const idx = this.data.circuits.findIndex((c) => c.id === doc.id);
-    if (idx >= 0) this.data.circuits[idx] = doc;
-    else this.data.circuits.push(doc);
+    // 与网页端一致：内置课程来自只读资源包，永不被用户数据覆盖。
+    // 网页端 saveCircuit 只改写 localStorage 里的用户电路，内置电路刷新后仍是打包版本。
+    if (idx >= 0 && this.data.circuits[idx].builtin && !doc.builtin) {
+      throw new Error('内置课程为只读资源，不能覆盖');
+    }
+    const next = { ...doc, builtin: false };
+    if (idx >= 0) this.data.circuits[idx] = next;
+    else this.data.circuits.push(next);
     this.persist();
-    return doc;
+    return next;
   }
 
+  /**
+   * 删除电路。与网页端一致：内置课程不可被真正删除（网页端删除只写入 catalog.hidden
+   * 隐藏表，打包资源本身仍在，刷新后仍存在于 bundle）。这里拒绝物理删除内置课程，
+   * 由渲染层的覆盖表负责「从目录隐藏」。
+   */
   deleteCircuit(id) {
+    const target = this.data.circuits.find((c) => c.id === id);
+    if (target && target.builtin) return false;
     const before = this.data.circuits.length;
     this.data.circuits = this.data.circuits.filter((c) => c.id !== id);
     this.persist();
     return before !== this.data.circuits.length;
   }
 
+  /** 与网页端 resetResources 语义对齐：只重新返回当前 bundle，不改动任何持久化数据。 */
   reset() {
-    this.importBuiltin();
     return this.getBundle();
   }
 }

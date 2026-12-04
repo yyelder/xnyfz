@@ -117,6 +117,38 @@ scj-elec-sim/
 - 考核模式：按步骤打分、接线正确性判定、成绩导出；
 - 资源管理界面：在应用内直接编辑元件库与课程（目前可直接编辑 JSON）。
 
+## 数据库与登录（新增）
+
+### 启动
+```bash
+npm run server     # 单独启动 API 服务（网页端登录必需，默认 127.0.0.1:3001）
+npm run dev        # 网页 + 桌面；桌面端若检测到服务未启动会在主进程自动拉起
+.\省常技电气仿真.exe -u 00852 -p 00852   # 命令行登录（先试管理员系统，再试仿真系统）
+```
+默认管理员：`00852 / 00852`（首次启动自动写入数据库，登录后可在「个人资料」修改）。
+
+### 集中配置
+`server/config/runtime.json`（桌面端位于 `%APPDATA%\scj-elec-sim\server-config\runtime.json`）
+集中保存数据库连接、phpMyAdmin 地址、服务端口、服务器账户与会话参数；
+管理员系统 →「系统配置」页面可在线修改，数据库参数变化后自动重建连接池并执行幂等迁移。
+
+### 数据表
+| 表 | 用途 |
+| --- | --- |
+| `users` | 账号、角色（admin/user）、姓名、头像、手机号、学院、状态 |
+| `sessions` | 会话令牌与过期时间（令牌仅存内存 / httpOnly Cookie） |
+| `circuits` | 电路文档、归属 owner_id、类型 kind、官方标记 official、版本 version |
+| `official_sync` | 每用户每官方电路最后同步版本与 pending/synced 状态 |
+| `audit_logs` | 管理员操作审计 |
+
+### 权限边界
+- 管理员：增删改查所有用户、所有电路；标记/取消官方电路；访问系统配置。
+- 普通用户：只能增删改查自己的 `circuits`；官方电路只读；可改本人资料与密码。
+- 官方电路保存后版本号 +1，并把所有活跃用户的同步状态置为 pending；用户下一次加载电路列表时自动确认并拉取最新版本。
+- 未登录时保留原有本地体验模式（localStorage / 桌面资源库），不影响教学演示。
+
+`npm run test:auth` 覆盖双入口登录、普通用户隔离、官方只读、同步标记与配置页权限（需先启动 `npm run server`）。
+
 ## 打包发布
 
 ```bash
@@ -124,3 +156,6 @@ npm run build        # vite build + electron-builder（Windows NSIS 安装包）
 ```
 
 输出位于 `dist_electron/`。图标、签名等配置见 `package.json` 的 `build` 字段。
+#   x n y f z 
+ 
+ 

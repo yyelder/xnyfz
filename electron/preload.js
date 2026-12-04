@@ -9,5 +9,7 @@ contextBridge.exposeInMainWorld('scjApi', {
   deleteCircuit: (id) => ipcRenderer.invoke('resource:deleteCircuit', id),
   resetResources: () => ipcRenderer.invoke('resource:reset'),
   exportWorkFolder: (files) => ipcRenderer.invoke('workfiles:export', files),
-  importWorkFolder: () => ipcRenderer.invoke('workfiles:import'),
+  importWorkFolder: (mode) => ipcRenderer.invoke('workfiles:import', mode),
+  getSession: () => ipcRenderer.invoke('auth:getSession'),
+  saveSession: (payload) => ipcRenderer.invoke('auth:saveSession', payload),
 });

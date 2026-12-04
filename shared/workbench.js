@@ -73,6 +73,9 @@ export function makeWorkCopy(source, newTitle) {
   copy.builtin = false;
   copy.kind = 'work';
   copy.updatedAt = Date.now();
+  // 副本属于「我的电路」：清掉官方标记与原归属，否则服务端会拒绝普通用户保存
+  copy.official = false;
+  delete copy.ownerId;
   delete copy.sourceWorkId;
   return copy;
 }

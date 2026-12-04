@@ -13,11 +13,14 @@ import {
   categoryOfWork, prepareThumbSvg, validateCopyTitle,
   buildExportFiles, parseImportedCircuit,
 } from '../../../shared/workbench.js';
+import { isOfficialCircuit, splitTiers } from '../../../shared/ordering.js';
 import { exportWorkFolder, importWorkFolder } from '../api.js';
 
 const props = defineProps({
   works: { type: Array, default: () => [] },
   deviceTypes: { type: Array, default: () => [] },
+  /** 管理员：官方电路也允许排序与删除（普通用户一律只读） */
+  isAdmin: { type: Boolean, default: false },
 });
 const emit = defineEmits(['create', 'open', 'delete', 'saved', 'publish', 'duplicate', 'reorder', 'import']);
 
@@ -29,9 +32,10 @@ const ENTRIES = [
   { id: 'home-sim', title: '家庭电路仿真', sub: '常用照明 · 单相', mode: 'home', icon: '💡' },
 ];
 
+/* 工作台独立分区：照明电路 / 电力拖动电路（与课程仿真的照明 / 拖动课程互不混用） */
 const SECTIONS = [
-  { key: 'home', title: '家庭作品', short: '家庭', icon: '💡', sub: '单相 220V · 常用照明电路' },
-  { key: 'industrial', title: '工业作品', short: '工业', icon: '⚙️', sub: '三相 380V · 电力拖动控制' },
+  { key: 'home', title: '照明电路作品', short: '照明', icon: '💡', sub: '家庭配电 · 单相 220V · 常用照明电路' },
+  { key: 'industrial', title: '电力拖动作品', short: '拖动', icon: '⚙️', sub: '工业控制 · 三相 380V · 电机拖动控制' },
 ];
 
 /* 新作品默认骨架（对齐竞品：新建即有可接线的示例元件组）
@@ -101,6 +105,11 @@ function onSaved(doc) {
   emit('saved', doc);
 }
 function remove(id) {
+  const w = (props.works || []).find((x) => x.id === id);
+  if (w && !canDelete(w)) {
+    showToast('官方电路不可删除，如需修改请联系管理员');
+    return;
+  }
   if (!window.confirm('删除该作品？')) return;
   if (currentId.value === id) currentId.value = null;
   emit('delete', id);
@@ -111,11 +120,26 @@ const fmt = (ts) => {
 };
 
 /* ------------------------------------------------ 分组 / 真实缩略图 */
+/**
+ * 分区内的作品列表：官方电路在前、我的作品在后。
+ * props.works 已由 App.vue 按「官方梯队 + 本地顺序」排好，这里只按类别归组，不再二次排序。
+ */
 const groups = computed(() => {
   const g = { home: [], industrial: [] };
   for (const w of props.works || []) g[categoryOfWork(w)].push(w);
   return g;
 });
+
+/** 官方电路：普通用户只读（不可排序、不可删除），管理员不受限 */
+function isOfficial(w) {
+  return isOfficialCircuit(w);
+}
+function canSort(w) {
+  return props.isAdmin || !isOfficial(w);
+}
+function canDelete(w) {
+  return props.isAdmin || !isOfficial(w);
+}
 
 /** 每个作品用真实电路数据渲染缩略图，取景裁到内容区域（不是写死示意图） */
 const thumbs = computed(() => {
@@ -152,7 +176,7 @@ function clearDrag() {
 }
 
 function onDragStart(e, work, key) {
-  if (!sortOn[key]) {
+  if (!sortOn[key] || !canSort(work)) {
     e.preventDefault();
     return;
   }
@@ -170,6 +194,9 @@ function onDragOver(e, work, key) {
   if (!dragId.value || !sortOn[key]) return;
   const src = props.works.find((w) => w.id === dragId.value);
   if (!src || categoryOfWork(src) !== key) return;
+  if (!canSort(src) || !canSort(work)) return;
+  // 只允许在同一梯队内拖动（官方梯队 / 我的梯队），保证「官方电路在前」始终成立
+  if (isOfficial(src) !== isOfficial(work)) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'move';
   dragOverId.value = work.id;
@@ -178,12 +205,24 @@ function onDragOver(e, work, key) {
 function onDrop(e, work, key) {
   e.preventDefault();
   const srcId = dragId.value || e.dataTransfer.getData('text/plain');
-  const ids = groups.value[key].map((w) => w.id);
-  const from = ids.indexOf(srcId);
-  const to = ids.indexOf(work.id);
+  const list = groups.value[key];
+  const src = list.find((w) => w.id === srcId);
+  if (!src || !canSort(src) || !canSort(work)) {
+    clearDrag();
+    return;
+  }
+  // 官方梯队与我的梯队分开排，跨梯队拖动无效
+  if (isOfficial(src) !== isOfficial(work)) {
+    clearDrag();
+    return;
+  }
+  const tiers = splitTiers(list);
+  const tier = isOfficial(src) ? tiers.official : tiers.mine;
+  const from = tier.findIndex((w) => w.id === srcId);
+  const to = tier.findIndex((w) => w.id === work.id);
   if (from >= 0 && to >= 0 && from !== to) {
-    ids.splice(from, 1);
-    ids.splice(to, 0, srcId);
+    tier.splice(to, 0, tier.splice(from, 1)[0]);
+    const ids = [...tiers.official, ...tiers.mine].map((w) => w.id);
     emit('reorder', { category: key, ids });
   }
   clearDrag();
@@ -217,10 +256,13 @@ async function exportSection(key) {
   try {
     const res = await exportWorkFolder(buildExportFiles(list));
     if (res.canceled) return;
+    const failed = Array.isArray(res.failed) ? res.failed.length : 0;
     showToast(
       res.fallback
         ? `已生成 ${res.count} 个 JSON 文件，请到浏览器下载目录查看（若被拦截请允许多个文件下载）`
-        : `已将 ${res.count} 个电路分别导出为 JSON 文件，保存在所选文件夹`
+        : failed
+          ? `已导出 ${res.count} 个电路，${failed} 个写入失败（检查文件夹权限或磁盘空间）`
+          : `已将 ${res.count} 个电路分别导出为 JSON 文件，保存在所选文件夹`
     );
   } catch (err) {
     showToast(`导出失败：${err?.message || err}`);
@@ -306,8 +348,8 @@ function confirmCopy() {
     </div>
 
     <div class="wb-list-head">
-      <span class="wb-title">我的作品</span>
-      <span class="wb-count">{{ works.length }} 个</span>
+      <span class="wb-title">工作台电路</span>
+      <span class="wb-count">{{ works.length }} 个 · 官方电路在前</span>
     </div>
 
     <div v-if="!works.length" class="wb-empty">
@@ -334,16 +376,25 @@ function confirmCopy() {
           <span>{{ sortOn[sec.key] ? '排序中' : '拖动排序' }}</span>
         </button>
       </header>
-      <div v-if="sortOn[sec.key]" class="wb-sort-hint">排序已开启 —— 按住卡片拖动即可调整「{{ sec.title }}」顺序</div>
+      <div v-if="sortOn[sec.key]" class="wb-sort-hint">
+        排序已开启 —— 按住卡片拖动即可调整「{{ sec.title }}」顺序
+        <template v-if="!isAdmin">（官方电路为只读，只能在自己的作品之间排序）</template>
+      </div>
       <div v-if="!groups[sec.key].length" class="wb-section-empty">暂无{{ sec.title }}，点击上方入口创建。</div>
       <div class="wb-grid">
         <div
           v-for="w in groups[sec.key]"
           :key="w.id"
           class="wb-card"
-          :class="{ sortable: sortOn[sec.key], dragging: dragId === w.id, 'drag-over': dragOverId === w.id }"
+          :class="{
+            sortable: sortOn[sec.key] && canSort(w),
+            dragging: dragId === w.id,
+            'drag-over': dragOverId === w.id,
+            official: isOfficial(w),
+            locked: !canSort(w),
+          }"
           :data-work-id="w.id"
-          :draggable="sortOn[sec.key]"
+          :draggable="sortOn[sec.key] && canSort(w)"
           @click="open(w.id)"
           @dragstart="onDragStart($event, w, sec.key)"
           @dragover="onDragOver($event, w, sec.key)"
@@ -352,18 +403,21 @@ function confirmCopy() {
         >
           <div class="wb-thumb" :class="sec.key">
             <div class="wb-thumb-art" v-html="thumbs.get(w.id) || ''" />
-            <span class="wb-thumb-badge">{{ sec.short }}</span>
+            <span class="wb-thumb-badge" :class="isOfficial(w) ? 'official' : 'mine'">
+              {{ isOfficial(w) ? '官' : '我的' }}
+            </span>
           </div>
           <div class="wb-card-body">
             <div class="wb-card-title" :title="w.title">{{ w.title }}</div>
             <div class="wb-card-meta">
               <span class="wb-time">{{ fmt(w.updatedAt) }}</span>
+              <span class="wb-tag">{{ sec.short }}</span>
               <span class="wb-tag">{{ w.viewType === 'schematic' ? '原理图' : '实物' }}</span>
             </div>
           </div>
           <div class="wb-card-ops">
             <button class="wb-copy" title="复制为新作品" :data-copy="w.id" @click.stop="openCopy(w)">⧉ 复制</button>
-            <button class="wb-del" title="删除作品" :data-del="w.id" @click.stop="remove(w.id)">🗑</button>
+            <button v-if="canDelete(w)" class="wb-del" title="删除作品" :data-del="w.id" @click.stop="remove(w.id)">🗑</button>
           </div>
         </div>
       </div>

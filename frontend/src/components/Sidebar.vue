@@ -12,6 +12,7 @@ export const foldState = reactive({
 
 <script setup>
 import { ref, computed, watch } from 'vue';
+import { isOfficialCircuit, compareCoursesForDisplay } from '../../../shared/ordering.js';
 
 const props = defineProps({
   circuits: { type: Array, default: () => [] },
@@ -48,27 +49,33 @@ const hiddenSet = computed(() => new Set(props.catalog?.hidden || []));
 const promotedSet = computed(() => new Set(props.catalog?.promoted || []));
 const orderList = computed(() => props.catalog?.order || []);
 
-/** 与 App.vue 的 courseCompare 保持一致：先按覆盖表 order，再按课程自带 order */
+/**
+ * 课程排序（与 App.vue 的 courseCompare 保持一致）：
+ *  - 官方电路恒在前，内部按服务端 order 升序（管理后台的排序即刻对所有用户生效）
+ *  - 用户电路在后，内部先按本地覆盖表 order，再按服务端 order
+ */
 function compareCourse(a, b) {
-  const i = orderList.value.indexOf(a.id);
-  const j = orderList.value.indexOf(b.id);
-  const va = i >= 0 ? i : Number.MAX_SAFE_INTEGER;
-  const vb = j >= 0 ? j : Number.MAX_SAFE_INTEGER;
-  if (va !== vb) return va - vb;
-  return (a.order || 99) - (b.order || 99);
+  return compareCoursesForDisplay(a, b, orderList.value);
 }
 
-/** 某大类下的课程列表：内置课程 + 从「我的电路」加入的课程（排除已删除项） */
+/** 某大类下的课程列表：官方课程 + 从「我的电路」加入的课程（排除已删除项） */
 function courseList(key) {
   return props.circuits
-    .filter((c) => groupOf(c) === key && !hiddenSet.value.has(c.id) && (c.builtin || promotedSet.value.has(c.id)))
+    .filter((c) => groupOf(c) === key && !hiddenSet.value.has(c.id) && (isOfficialCircuit(c) || promotedSet.value.has(c.id)))
     .sort(compareCourse);
 }
-/** 某大类下「我的电路」的内容：未加入课程列表的用户课程，按更新时间倒序 */
+/** 某大类下「我的电路」的内容：未加入课程列表的用户课程，按本地顺序 + 更新时间倒序 */
 function mineList(key) {
   return props.circuits
-    .filter((c) => !c.builtin && groupOf(c) === key && !promotedSet.value.has(c.id))
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    .filter((c) => !isOfficialCircuit(c) && groupOf(c) === key && !promotedSet.value.has(c.id))
+    .sort((a, b) => {
+      const i = orderList.value.indexOf(a.id);
+      const j = orderList.value.indexOf(b.id);
+      const va = i >= 0 ? i : Number.MAX_SAFE_INTEGER;
+      const vb = j >= 0 ? j : Number.MAX_SAFE_INTEGER;
+      if (va !== vb) return va - vb;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
 }
 
 const collapsed = foldState;
@@ -127,13 +134,18 @@ const totalCount = computed(() => props.circuits.length);
             v-for="(c, ci) in courseList(cat.key)"
             :key="c.id"
             class="course-item"
-            :class="{ active: !buildMode && c.id === currentId, user: !c.builtin, reveal: c.id === revealId }"
+            :class="{ active: !buildMode && c.id === currentId, user: !isOfficialCircuit(c), official: isOfficialCircuit(c), reveal: c.id === revealId }"
             :data-course-id="c.id"
             @click="emit('open', c.id)"
           >
             <div class="no" :data-index="ci + 1">{{ ci + 1 }}</div>
             <div class="course-text">
-              <div class="name">{{ c.title }}</div>
+              <div class="name">
+                <span class="course-badge" :class="isOfficialCircuit(c) ? 'official' : 'mine'">
+                  {{ isOfficialCircuit(c) ? '官' : '我的' }}
+                </span>
+                <span class="title-text">{{ c.title }}</span>
+              </div>
               <div class="meta">{{ difficultyLabel[(c.difficulty || 1) - 1] }} · 约 {{ c.duration || 15 }} 分钟</div>
             </div>
             <span class="item-hint" title="打开该课程">›</span>
@@ -163,7 +175,10 @@ const totalCount = computed(() => props.circuits.length);
               >
                 <div class="no">我</div>
                 <div class="course-text">
-                  <div class="name">{{ c.title }}</div>
+                  <div class="name">
+                    <span class="course-badge mine">我的</span>
+                    <span class="title-text">{{ c.title }}</span>
+                  </div>
                   <div class="meta">{{ difficultyLabel[(c.difficulty || 1) - 1] }} · 约 {{ c.duration || 15 }} 分钟</div>
                 </div>
                 <div class="item-actions" @click.stop>

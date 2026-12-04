@@ -5,3 +5,4 @@ dist_electron/
 *.log
 .DS_Store
 data/
+server/config/runtime.json

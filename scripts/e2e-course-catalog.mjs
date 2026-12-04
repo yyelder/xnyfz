@@ -2,8 +2,8 @@
  * 课程目录管理 —— 端到端验证（页面上端操作版）
  * ------------------------------------------------------------------
  * 1. 上移 / 下移 / 删除统一放在「打开页面上端」的目录操作条，作用于当前打开课程
- * 2. 目录改动后按新顺序重新连续标号（1..N），侧栏与顶部「第 N 节」一致
- * 3. 目录层次：一级大类 → 二级小节（课程电路 / 我的电路）→ 三级课程项
+ * 2. 目录层次：一级大类 → 二级小节（课程电路 / 我的电路）→ 三级课程项
+ * 3. 官方课程恒定排在前面，用户课程排在其后；用户课程只能在自己的队列内排序
  * 4. 顺序 / 删除写入本地覆盖表并跨刷新保留，内置课程只隐藏不改动资源包
  */
 import { chromium } from 'playwright-core';
@@ -26,7 +26,7 @@ page.on('console', (m) => {
   if (m.type() === 'error' && !/favicon|404 \(Not Found\)/i.test(m.text())) pageErrors.push(m.text());
 });
 
-/** 读取某个大类下课程列表 / 我的电路的标题、id 与显示序号 */
+/** 读取某个大类下课程列表 / 我的电路的标题、id、徽标与显示序号 */
 const readGroup = (key) =>
   page.evaluate((k) => {
     const body = document.querySelector(`.cat-body[data-cat-body="${k}"]`);
@@ -35,7 +35,8 @@ const readGroup = (key) =>
       root
         ? [...root.querySelectorAll(sel)].map((el) => ({
             id: el.getAttribute('data-course-id'),
-            name: el.querySelector('.name')?.textContent.trim() || '',
+            name: el.querySelector('.title-text')?.textContent.trim() || '',
+            badge: el.querySelector('.course-badge')?.textContent.trim() || '',
             no: el.querySelector('.no')?.textContent.trim() || '',
           }))
         : [];
@@ -60,6 +61,7 @@ const topState = () =>
       crumb: bar.querySelector('.catalog-crumb')?.textContent.trim() || '',
       index: bar.querySelector('.catalog-index')?.textContent.replace(/\s+/g, ' ').trim() || '',
       total: bar.querySelector('.catalog-total')?.textContent.trim() || '',
+      badge: bar.querySelector('.catalog-path .course-badge')?.textContent.trim() || '',
       ops,
     };
   });
@@ -151,6 +153,11 @@ try {
   );
   check('目录序号初始即连续 1..N', consecutive(g), JSON.stringify(g.courses.map((c) => c.no)));
   check(
+    '官方课程标记为「官」、用户课程标记为「我的」',
+    g.courses.every((c) => c.badge === '官') && g.mine.every((c) => c.badge === '我的'),
+    JSON.stringify({ courses: g.courses.map((c) => c.badge), mine: g.mine.map((c) => c.badge) })
+  );
+  check(
     '侧栏课程列表不再有上移/下移/删除小按钮（已移到页面上端）',
     (await page.locator('.cat-body .course-item .move-btn, .cat-body > .course-item .del-btn').count()) === 0,
     ''
@@ -163,6 +170,7 @@ try {
   check('打开课程后页面上端出现目录操作条', !!top, '');
   check('顶部显示所属大类', top?.crumb === '电力拖动控制', top?.crumb);
   check('顶部显示「第 1 节」', /第\s*1\s*节/.test(top?.index || ''), top?.index);
+  check('顶部显示官方标识「官」', top?.badge === '官', top?.badge);
   check('顶部提供上移/下移/删除三个操作', !!(top?.ops.up && top?.ops.down && top?.ops.delete), JSON.stringify(Object.keys(top?.ops || {})));
   check('首节「上移」禁用、末位外「下移」可用', top?.ops.up.disabled === true && top?.ops.down.disabled === false,
     JSON.stringify({ up: top?.ops.up.disabled, down: top?.ops.down.disabled }));
@@ -181,20 +189,33 @@ try {
 
   g = await readGroup('drive');
   check('加入后进入课程列表', g.courses.length === builtinCount + 1, `courses=${g.courses.length}`);
-  check('加入的课程排在课程列表末尾', g.courses[g.courses.length - 1]?.name === '自制正反转 A',
+  check('加入的课程排在课程列表末尾（官方课程恒在前）', g.courses[g.courses.length - 1]?.name === '自制正反转 A',
     g.courses[g.courses.length - 1]?.name);
   check('加入后从「我的电路」移除', g.mine.length === 1 && !g.mine.some((x) => x.id === 'u-drive-1'),
     JSON.stringify(g.mine.map((x) => x.name)));
   check('加入后序号重新连续标号', consecutive(g), JSON.stringify(g.courses.map((c) => c.no)));
+  check('加入后徽标切换为「我的」', g.courses[g.courses.length - 1]?.badge === '我的',
+    g.courses[g.courses.length - 1]?.badge);
 
   let cat = await catalogState();
   check('覆盖表记录 promoted', (cat.promoted || []).includes('u-drive-1'), JSON.stringify(cat.promoted));
+  check('覆盖表 order 只记录用户课程（官方课程不参与）',
+    (cat.order || []).every((id) => id.startsWith('u-')), JSON.stringify(cat.order));
 
-  /* ---------------------------------------------------------- 4. 顶部上移 */
-  await openById('u-drive-1');
+  /* ---------------------------------------------------------- 4. 顶部上移（只在自己的队列内） */
+  await mineBody.locator('.course-item.user', { hasText: '自制星三角 B' }).locator('.add-btn').click();
+  await page.waitForTimeout(250);
+  g = await readGroup('drive');
+  check('第二节用户课程加入后排在末尾', g.courses[g.courses.length - 1]?.name === '自制星三角 B',
+    g.courses[g.courses.length - 1]?.name);
+  check('两门用户课程仍在官方课程之后',
+    g.courses.slice(0, builtinCount).every((c) => c.badge === '官'),
+    JSON.stringify(g.courses.map((c) => c.badge)));
+
+  await openById('u-drive-2');
   top = await topState();
   check('打开末节时顶部显示「第 N 节」且上移可用、下移禁用',
-    new RegExp(`第\\s*${builtinCount + 1}\\s*节`).test(top?.index || '') &&
+    new RegExp(`第\\s*${builtinCount + 2}\\s*节`).test(top?.index || '') &&
       top?.ops.up.disabled === false && top?.ops.down.disabled === true,
     `${top?.index} up=${top?.ops.up.disabled} down=${top?.ops.down.disabled}`);
 
@@ -202,13 +223,17 @@ try {
   await page.waitForTimeout(220);
 
   g = await readGroup('drive');
-  const pos = g.courses.findIndex((c) => c.id === 'u-drive-1');
-  check('顶部上移一位（末尾 → 倒数第二）', pos === g.courses.length - 2, `pos=${pos}/${g.courses.length}`);
+  const pos = g.courses.findIndex((c) => c.id === 'u-drive-2');
+  check('顶部上移一位（用户队列内末尾 → 倒数第二）', pos === g.courses.length - 2, `pos=${pos}/${g.courses.length}`);
+  check('上移后官方课程仍在最前',
+    g.courses.slice(0, builtinCount).every((c) => c.badge === '官'),
+    JSON.stringify(g.courses.map((c) => c.badge)));
   check('上移后序号仍连续 1..N', consecutive(g), JSON.stringify(g.courses.map((c) => c.no)));
   top = await topState();
   check('上移后顶部「第 N 节」同步更新', new RegExp(`第\\s*${pos + 1}\\s*节`).test(top?.index || ''), top?.index);
   cat = await catalogState();
-  check('覆盖表 order 已更新', (cat.order || []).indexOf('u-drive-1') === g.courses.length - 2,
+  check('覆盖表 order 已更新（两门用户课程相对顺序交换）',
+    (cat.order || []).indexOf('u-drive-2') < (cat.order || []).indexOf('u-drive-1'),
     JSON.stringify(cat.order));
 
   /* ---------------------------------------------------------- 5. 刷新后保持 */
@@ -222,7 +247,7 @@ try {
   check('刷新后序号依旧连续（不跳号）', consecutive(g), JSON.stringify(g.courses.map((c) => c.no)));
 
   /* ---------------------------------------------------------- 6. 顶部删除内置课程 */
-  const firstBuiltin = g.courses.find((c) => c.id !== 'u-drive-1');
+  const firstBuiltin = g.courses.find((c) => c.badge === '官');
   const usersBefore = await userCount();
   await openById(firstBuiltin.id);
   await page.locator('[data-catalog-bar] [data-op="delete"]').click();

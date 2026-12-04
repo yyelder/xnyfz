@@ -75,6 +75,19 @@ const check = (name, ok, extra = '') => {
   check('副本有更新时间', Number.isFinite(copy.updatedAt));
 }
 
+/* 3b. 复制官方电路：必须清掉官方标记与原归属，否则普通用户保存会被服务端拒绝 */
+{
+  const officialSrc = {
+    id: 'official-1', kind: 'work', title: '官方工作台电路', builtin: true,
+    official: true, ownerId: null, category: 'home',
+    devices: [], nets: [],
+  };
+  const copy = makeWorkCopy(officialSrc, '官方电路副本');
+  check('复制官方电路后清掉官方标记', copy.official === false, String(copy.official));
+  check('复制官方电路后清掉原归属', !('ownerId' in copy));
+  check('复制官方电路后仍是用户作品', copy.builtin === false && copy.kind === 'work');
+}
+
 /* 4. 命名校验 */
 {
   check('空名称被拒绝', validateCopyTitle('   ', '原名').ok === false);

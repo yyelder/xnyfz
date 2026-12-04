@@ -12,6 +12,13 @@ import WorkbenchView from './components/WorkbenchView.vue';
 import SchematicEditor from './components/SchematicEditor.vue';
 import { translateBusNet, removeWireSegments, makeWireTerminal, attachWireTerminal } from '../../shared/render/layout.js';
 import { sortWorksByOrder, reorderWorksInCategory, makeWorkCopy } from '../../shared/workbench.js';
+import {
+  isOfficialCircuit, isProtectedOfficial, compareCircuitsForDisplay, compareCoursesForDisplay,
+} from '../../shared/ordering.js';
+import { initAuth, user, isAdmin, isLoggedIn, logout, api } from './auth.js';
+import LoginView from './components/LoginView.vue';
+import AdminView from './components/AdminView.vue';
+import ProfileView from './components/ProfileView.vue';
 
 const bundle = ref({ deviceTypes: [], circuits: [], meta: {} });
 const sim = useSimulator();
@@ -30,13 +37,21 @@ const pendingCatalogDelete = ref(null);
 const canvasRef = ref(null);
 const deviceCount = computed(() => sim.circuit.value?.devices.length || 0);
 
+/* 登录态与后台入口：默认必须登录；管理员自动进入后台，普通用户无后台入口。
+   开发模式（npm run dev:web）默认免登录，便于自动化回归；?login=1 可强制显示登录页。 */
+const showLogin = ref(!import.meta.env.DEV || new URLSearchParams(window.location.search).get('login') === '1');
+const showAdmin = ref(false);
+const showProfile = ref(false);
+const authMessage = ref('');
+
 /* ------------------------------------------------------------ 课程目录覆盖层 */
 /**
  * 内置课程来自只读资源包，不能直接改写文件；「我的电路加入课程 / 删除 / 排序」
  * 统一记录在本地覆盖表里（跨网页版与桌面端一致，均为渲染进程 localStorage）：
- *   hidden   —— 从课程目录删除（隐藏）的课程 id（内置课程用隐藏，用户课程真删）
- *   order    —— 课程列表的显示顺序（只在大类内比较，未列出的按原 order 兜底）
+ *   hidden   —— 从课程目录删除（隐藏）的课程 id（本地内置课程用隐藏，用户课程真删）
+ *   order    —— 用户课程的显示顺序（按大类分组：先「课程电路」梯队、后「我的电路」梯队）
  *   promoted —— 从「我的电路」加入课程列表的用户课程 id
+ * 官方课程不进 order：它们的顺序由服务端 order_no 决定（管理后台排序对所有用户生效）。
  */
 const CATALOG_KEY = 'scj.course-catalog.v1';
 const catalog = reactive({ hidden: [], order: [], promoted: [] });
@@ -60,57 +75,79 @@ function saveCatalog() {
     /* 隐私模式等场景忽略 */
   }
 }
-/** 课程排序：先按覆盖表 order，再按课程自带 order（两处保持一致，Sidebar 同逻辑） */
-function courseCompare(a, b) {
-  const ia = catalog.order.indexOf(a.id);
-  const ib = catalog.order.indexOf(b.id);
-  const va = ia >= 0 ? ia : Number.MAX_SAFE_INTEGER;
-  const vb = ib >= 0 ? ib : Number.MAX_SAFE_INTEGER;
-  if (va !== vb) return va - vb;
-  return (a.order || 99) - (b.order || 99);
+
+/**
+ * 课程梯队：
+ *  - official 官方课程（数据库模式由服务端维护，顺序对所有用户生效）
+ *  - course   已加入课程列表的用户课程
+ *  - mine     仍留在「我的电路」的用户课程
+ */
+function courseTierOf(c) {
+  if (isOfficialCircuit(c)) return 'official';
+  return catalog.promoted.includes(c.id) ? 'course' : 'mine';
 }
-/** 课程目录中当前可见的课程（内置 + 已加入的用户课程，已排除删除项） */
+
+/** 课程排序：官方在前按服务端 order，用户在后按本地顺序表（Sidebar 同一套规则） */
+function courseCompare(a, b) {
+  return compareCoursesForDisplay(a, b, catalog.order);
+}
+
+/** 课程目录中当前可见的课程（官方 + 已加入的用户课程，已排除删除项） */
 function visibleCourses() {
   return bundle.value.circuits
-    .filter((c) => c.kind !== 'work' && !catalog.hidden.includes(c.id) && (c.builtin || catalog.promoted.includes(c.id)))
+    .filter(
+      (c) =>
+        c.kind !== 'work' &&
+        !catalog.hidden.includes(c.id) &&
+        (isOfficialCircuit(c) || catalog.promoted.includes(c.id))
+    )
     .sort(courseCompare);
 }
 
 /**
- * 把某个大类的「完整可见顺序」写回覆盖表 order。
- * 只记录被移动的一项是不够的：order 里没有的课程会退化成 MAX 而被排到最后，
- * 导致新加入的课程反而跑到最前面。这里始终保存整段快照，排序才稳定。
+ * 某大类某梯队内的课程 id 列表（保持当前顺序）：
+ *  - 官方梯队按服务端 order（管理后台排序即刻生效）
+ *  - 用户梯队按本地顺序表，再按服务端 order
  */
-function syncOrder(key) {
-  const old = [...catalog.order];
-  const idxOf = (id) => {
-    const i = old.indexOf(id);
-    return i >= 0 ? i : Number.MAX_SAFE_INTEGER;
-  };
-  const ids = bundle.value.circuits
-    .filter((c) => c.kind !== 'work' && publishedCategoryOf(c) === key)
-    .filter((c) => !catalog.hidden.includes(c.id) && (c.builtin || catalog.promoted.includes(c.id)))
-    .sort((a, b) => {
-      const ia = idxOf(a.id);
-      const ib = idxOf(b.id);
-      if (ia !== ib) return ia - ib;
-      return (a.order || 99) - (b.order || 99);
-    })
+function tierIds(key, tier) {
+  const list = bundle.value.circuits.filter(
+    (c) => c.kind !== 'work' && publishedCategoryOf(c) === key && courseTierOf(c) === tier
+  );
+  return list
+    .slice()
+    .sort((a, b) =>
+      tier === 'official'
+        ? compareCircuitsForDisplay(a, b)
+        : compareCoursesForDisplay(a, b, catalog.order)
+    )
     .map((c) => c.id);
-  const rest = catalog.order.filter((x) => !ids.includes(x));
-  catalog.order = [...ids, ...rest];
 }
 
-/**
- * 目录改动（加入 / 删除 / 上移下移）后重新连续标号：
- * 按当前显示顺序把该大类每门课程的 order 改写为 1..N，并同步覆盖表快照，
- * 侧栏序号、顶部「第 N 节」与刷新后的顺序都不会出现跳号。
- */
-function renumberCategory(key) {
-  const list = visibleCourses().filter((c) => publishedCategoryOf(c) === key);
-  list.forEach((c, i) => { c.order = i + 1; });
-  const ids = list.map((c) => c.id);
-  catalog.order = [...ids, ...catalog.order.filter((x) => !ids.includes(x))];
+/** 重建本地顺序表：按大类分组，每类先「课程电路」梯队后「我的电路」梯队 */
+function rebuildOrder() {
+  const out = [];
+  for (const key of ['lighting', 'drive']) {
+    out.push(...tierIds(key, 'course'));
+    out.push(...tierIds(key, 'mine'));
+  }
+  catalog.order = out;
+}
+
+/** 覆盖某梯队的新顺序（其余梯队保持原有相对位置） */
+function setTierIds(key, tier, ids) {
+  const out = [];
+  for (const k of ['lighting', 'drive']) {
+    for (const t of ['course', 'mine']) {
+      if (k === key && t === tier) out.push(...ids);
+      else out.push(...tierIds(k, t));
+    }
+  }
+  catalog.order = out;
+}
+
+/** 官方电路是否只读：数据库模式的官方电路仅管理员可排序 / 删除 */
+function isLockedOfficial(c) {
+  return isProtectedOfficial(c) && !isAdmin.value;
 }
 
 /* ------------------------------------------------------------ 视图与工作台 */
@@ -135,9 +172,19 @@ function saveWorkOrder() {
     /* 隐私模式等场景忽略 */
   }
 }
-const works = computed(() =>
-  sortWorksByOrder(bundle.value.circuits.filter((c) => c.kind === 'work'), workOrder.value)
-);
+/**
+ * 工作台作品列表：官方电路恒在前（顺序由服务端 order_no 决定），
+ * 我的作品在后（按本地顺序表拖动排序的结果）。
+ */
+const works = computed(() => {
+  const list = bundle.value.circuits.filter((c) => c.kind === 'work');
+  const official = list.filter((c) => isOfficialCircuit(c));
+  const mine = sortWorksByOrder(
+    list.filter((c) => !isOfficialCircuit(c)),
+    workOrder.value
+  );
+  return [...official, ...mine];
+});
 
 async function onWorkCreate(doc) {
   const saved = await saveCircuit(doc);
@@ -169,11 +216,25 @@ async function onWorkImport(circuit) {
   bundle.value.circuits.push(saved);
 }
 
-/** 作品分区内拖动排序：更新顺序覆盖表并持久化 */
+/**
+ * 作品分区内拖动排序：
+ *  - 本地顺序表（localStorage）立即生效，保证刷新后保持
+ *  - 登录状态下同时写回服务端，便于多端一致（官方电路由服务端自动跳过）
+ */
 function onWorkReorder({ category, ids }) {
   const allWorks = bundle.value.circuits.filter((c) => c.kind === 'work');
-  workOrder.value = reorderWorksInCategory(allWorks, workOrder.value, category, ids);
+  const mineIds = (ids || []).filter((id) => {
+    const c = allWorks.find((w) => w.id === id);
+    return c && !isOfficialCircuit(c);
+  });
+  workOrder.value = reorderWorksInCategory(allWorks, workOrder.value, category, mineIds);
   saveWorkOrder();
+  if (isLoggedIn() && Array.isArray(ids) && ids.length) {
+    api.reorderCircuits(ids).catch((e) => {
+      authMessage.value = `顺序保存失败：${e?.message || e}`;
+      window.setTimeout(() => (authMessage.value = ''), 5000);
+    });
+  }
 }
 
 /** 作品类型 → 课程仿真里「我的电路」所属的大类：工业=电力拖动控制，家庭=常用照明电路 */
@@ -229,13 +290,19 @@ async function onWorkPublish(workDoc) {
 
 /**
  * 删除课程目录中的一项：
- *  - 内置课程 → 记入覆盖表 hidden（不改只读资源包，可清缓存恢复）
- *  - 用户课程（我的电路 / 已加入课程）→ 从资源库真正删除
+ *  - 官方课程（服务端官方标记）：普通用户一律禁止删除，管理员在课程视图里只做本地隐藏
+ *  - 本地内置课程：记入覆盖表 hidden（不改只读资源包，可清缓存恢复）
+ *  - 用户课程（我的电路 / 已加入课程）：从资源库真正删除
  */
 async function onCourseDelete(id) {
   const c = bundle.value.circuits.find((x) => x.id === id);
   if (!c) return;
-  if (c.builtin) {
+  if (isLockedOfficial(c)) {
+    authMessage.value = '官方课程不可删除，如需调整请联系管理员';
+    window.setTimeout(() => (authMessage.value = ''), 4000);
+    return;
+  }
+  if (isOfficialCircuit(c)) {
     if (!catalog.hidden.includes(id)) catalog.hidden.push(id);
   } else {
     await deleteCircuit(id);
@@ -243,7 +310,7 @@ async function onCourseDelete(id) {
     catalog.promoted = catalog.promoted.filter((x) => x !== id);
   }
   catalog.order = catalog.order.filter((x) => x !== id);
-  renumberCategory(publishedCategoryOf(c));
+  rebuildOrder();
   saveCatalog();
   if (revealId.value === id) revealId.value = null;
   if (editingCourseId.value === id) editingCourseId.value = null;
@@ -261,10 +328,13 @@ async function onCourseDelete(id) {
 /** 「我的电路」→ 加入课程列表：写入 promoted，并排到该大类课程列表末尾 */
 function onCoursePromote(id) {
   const c = bundle.value.circuits.find((x) => x.id === id);
-  if (!c || c.builtin) return;
+  if (!c || isOfficialCircuit(c)) return;
+  const key = publishedCategoryOf(c);
   if (!catalog.promoted.includes(id)) catalog.promoted.push(id);
-  // 同步该大类的完整顺序，并按新顺序重新连续标号
-  renumberCategory(publishedCategoryOf(c));
+  // 加入后位于「课程电路」梯队末尾（官方课程之后、其它用户课程之后）
+  const courseTier = tierIds(key, 'course').filter((x) => x !== id);
+  courseTier.push(id);
+  setTierIds(key, 'course', courseTier);
   saveCatalog();
   // 展开目标大类，让刚加入的课程立刻可见
   revealId.value = null;
@@ -273,49 +343,128 @@ function onCoursePromote(id) {
   });
 }
 
-/** 课程列表上移 / 下移（delta = -1 / +1），写入覆盖表 order */
+/** 课程顺序写回服务端（登录后生效，便于多端一致） */
+async function persistServerOrder(ids) {
+  if (!isLoggedIn() || !Array.isArray(ids) || !ids.length) return;
+  try {
+    await api.reorderCircuits(ids);
+  } catch (e) {
+    authMessage.value = `顺序保存失败：${e?.message || e}`;
+    window.setTimeout(() => (authMessage.value = ''), 4000);
+  }
+}
+
+/**
+ * 课程列表上移 / 下移（delta = -1 / +1）：
+ *  - 官方课程：普通用户禁止排序；管理员可排，顺序写入服务端对所有用户生效
+ *  - 用户课程：只在自己的梯队内（课程电路 / 我的电路）移动，本地顺序表 + 服务端双写
+ */
 function onCourseMove(id, delta) {
   const c = bundle.value.circuits.find((x) => x.id === id);
   if (!c) return;
+  if (isLockedOfficial(c)) {
+    authMessage.value = '官方课程不可排序，如需调整请联系管理员';
+    window.setTimeout(() => (authMessage.value = ''), 4000);
+    return;
+  }
   const key = publishedCategoryOf(c);
-  syncOrder(key); // 先补齐该大类快照，保证交换的是完整列表
-  const list = visibleCourses()
-    .filter((x) => publishedCategoryOf(x) === key)
-    .map((x) => x.id);
-  const i = list.indexOf(id);
+  const tier = courseTierOf(c);
+
+  if (tier === 'official') {
+    if (!isAdmin.value) return;
+    const ids = tierIds(key, 'official');
+    const i = ids.indexOf(id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    persistServerOrder(ids);
+    return;
+  }
+
+  const ids = tierIds(key, tier);
+  const i = ids.indexOf(id);
   const j = i + delta;
-  if (i < 0 || j < 0 || j >= list.length) return;
-  [list[i], list[j]] = [list[j], list[i]];
-  // 只重写该大类的顺序，其余 id 保持原有相对位置
-  const others = catalog.order.filter((x) => !list.includes(x));
-  catalog.order = [...list, ...others];
-  renumberCategory(key);
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  setTierIds(key, tier, ids);
   saveCatalog();
+  persistServerOrder([...tierIds(key, 'course'), ...tierIds(key, 'mine')]);
 }
 
 /** 课程端编辑「原理说明/操作步骤/考核要点」（仅用户自建/发布的课程可编辑） */
-function onCourseInfoSave(data) {
+async function onCourseInfoSave(data) {
   const c = bundle.value.circuits.find((x) => x.id === currentId.value);
   if (!c) return;
   Object.assign(c, data);
   const simc = sim.circuit.value;
   if (simc && simc.id === c.id) Object.assign(simc, data);
-  saveCircuit(JSON.parse(JSON.stringify(c)));
+  // 必须 await：网页端 localStorage 同步落盘，桌面端走异步 IPC；
+  // 不 await 时用户保存后立即关窗，桌面端可能丢失本次编辑。
+  await saveCircuit(JSON.parse(JSON.stringify(c)));
+}
+
+async function bootstrap() {  try {
+    bundle.value = await loadBundle();
+    const first = bundle.value.circuits
+      .filter((c) => c.kind !== 'work' && isOfficialCircuit(c) && !catalog.hidden.includes(c.id))
+      .sort(courseCompare)[0];
+    if (first) openCourse(first.id);
+    const q = new URLSearchParams(window.location.search);
+    const direct = q.get('course');
+    if (direct && bundle.value.circuits.some((c) => c.id === direct)) openCourse(direct);
+    if (q.get('view') === 'workbench') view.value = 'workbench';
+    if (q.get('autostart')) setTimeout(() => sim.demoSequence(), 1200);
+    if (q.get('build')) setTimeout(() => openBuild(), 300);
+    if (bundle.value.meta?.updatedOfficial) {
+      authMessage.value = `已同步 ${bundle.value.meta.updatedOfficial} 门官方电路更新`;
+      window.setTimeout(() => (authMessage.value = ''), 5000);
+    }
+  } catch (e) {
+    authMessage.value = `数据加载失败：${e.message || e}`;
+  }
 }
 
 onMounted(async () => {
-  bundle.value = await loadBundle();
-  const first = bundle.value.circuits
-    .filter((c) => c.builtin && !catalog.hidden.includes(c.id))
-    .sort((a, b) => (a.order || 99) - (b.order || 99))[0];
-  if (first) openCourse(first.id);
-  const q = new URLSearchParams(window.location.search);
-  const direct = q.get('course');
-  if (direct && bundle.value.circuits.some((c) => c.id === direct)) openCourse(direct);
-  if (q.get('view') === 'workbench') view.value = 'workbench';
-  if (q.get('autostart')) setTimeout(() => sim.demoSequence(), 1200);
-  if (q.get('build')) setTimeout(() => openBuild(), 300);
+  await initAuth();
+  if (isLoggedIn()) {
+    showLogin.value = false;
+    if (isAdmin.value) showAdmin.value = true;
+  }
+  await bootstrap();
 });
+
+async function onLoggedIn() {
+  showLogin.value = false;
+  editingCourseId.value = null;
+  await bootstrap();
+  if (isAdmin.value) showAdmin.value = true;
+}
+
+async function onLogout() {
+  await logout();
+  showAdmin.value = false;
+  showProfile.value = false;
+  showLogin.value = true;
+  await bootstrap();
+}
+
+/** 管理后台编辑电路：工作台电路回工作台编辑器，课程电路回课程编辑器，两者互不串域 */
+function openAdminCircuit(id) {
+  showAdmin.value = false;
+  const c = bundle.value.circuits.find((x) => x.id === id);
+  const isCourse = c ? (c.domain ? c.domain === 'course' : c.kind === 'course') : true;
+  view.value = isCourse ? 'courses' : 'workbench';
+  editingCourseId.value = id;
+  if (isCourse) openCourse(id);
+  else currentId.value = null;
+}
+
+async function onProfileRelogin() {
+  await logout();
+  showProfile.value = false;
+  showLogin.value = true;
+  await bootstrap();
+}
 
 function openCourse(id) {
   const c = bundle.value.circuits.find((x) => x.id === id);
@@ -387,7 +536,7 @@ function editAsCopy() {
 function toggleBuild() {
   if (buildMode.value) {
     const back = currentId.value && bundle.value.circuits.find((c) => c.id === currentId.value);
-    if (back && back.builtin) openCourse(back.id);
+    if (back && isOfficialCircuit(back)) openCourse(back.id);
     else buildMode.value = false;
     return;
   }
@@ -658,7 +807,7 @@ const currentMeta = computed(() =>
 /* 用户自建/从工作台发布的课程可编辑演示信息（内置课程只读） */
 const currentCourseEditable = computed(() => {
   const c = bundle.value.circuits.find((x) => x.id === currentId.value);
-  return !!(c && c.builtin === false && !buildMode.value);
+  return !!(c && !isOfficialCircuit(c) && !buildMode.value);
 });
 
 /* ------------------------------------------------------ 我的电路 · 直接编辑原理图 */
@@ -676,11 +825,16 @@ const editingCourse = computed(() =>
     ? bundle.value.circuits.find((c) => c.id === editingCourseId.value) || null
     : null
 );
+const editingCourseDomain = computed(() => {
+  const c = editingCourse.value;
+  if (!c) return 'course';
+  return c.domain ? c.domain : (c.kind === 'course' ? 'course' : 'workbench');
+});
 /** 是否属于「我的电路」：用户课程 && 尚未加入课程电路列表 */
 const currentCourseIsMine = computed(() => {
   if (buildMode.value || !currentId.value) return false;
   const c = bundle.value.circuits.find((x) => x.id === currentId.value);
-  return !!(c && c.builtin === false && c.kind !== 'work' && !catalog.promoted.includes(c.id));
+  return !!(c && !isOfficialCircuit(c) && c.kind !== 'work' && !catalog.promoted.includes(c.id));
 });
 function switchView(v) {
   editingCourseId.value = null;
@@ -688,7 +842,7 @@ function switchView(v) {
 }
 function enterCourseEdit() {
   const c = bundle.value.circuits.find((x) => x.id === currentId.value);
-  if (!c || c.builtin || c.kind === 'work' || catalog.promoted.includes(c.id)) return;
+  if (!c || isOfficialCircuit(c) || c.kind === 'work' || catalog.promoted.includes(c.id)) return;
   buildMode.value = false;
   armedType.value = null;
   tool.value = 'select';
@@ -706,8 +860,11 @@ function onCourseEditorSaved(saved) {
 /** 返回课程仿真：用最新内容重新打开该课程，画布 / 说明 / 目录 / 排序立即同步 */
 function backFromCourseEditor() {
   const id = editingCourseId.value;
+  const c = id ? bundle.value.circuits.find((x) => x.id === id) : null;
+  const isCourse = c ? (c.domain ? c.domain === 'course' : c.kind === 'course') : true;
   editingCourseId.value = null;
-  if (id && bundle.value.circuits.some((c) => c.id === id)) openCourse(id);
+  view.value = isCourse ? 'courses' : 'workbench';
+  if (isCourse && c) openCourse(id);
 }
 
 /* ------------------------------------------------------------ 页面上端：目录操作 */
@@ -717,16 +874,25 @@ const currentCatalog = computed(() => {
   const c = bundle.value.circuits.find((x) => x.id === currentId.value);
   if (!c || c.kind === 'work') return null;
   const key = publishedCategoryOf(c);
+  const tier = courseTierOf(c);
   const list = visibleCourses().filter((x) => publishedCategoryOf(x) === key);
   const i = list.findIndex((x) => x.id === currentId.value);
+  // 上移 / 下移只在自己的梯队内进行（官方梯队 / 课程电路 / 我的电路）
+  const tierList = tierIds(key, tier);
+  const ti = tierList.indexOf(currentId.value);
+  const locked = isLockedOfficial(c);
   return {
     key,
+    tier,
     catName: CATEGORY_NAMES[key] || '课程电路',
     index: i,
     total: list.length,
-    inCatalog: i >= 0,
-    canUp: i > 0,
-    canDown: i >= 0 && i < list.length - 1,
+    inCatalog: tier === 'official' || tier === 'course',
+    official: tier === 'official',
+    locked,
+    canUp: !locked && ti > 0,
+    canDown: !locked && ti >= 0 && ti < tierList.length - 1,
+    canDelete: !locked,
   };
 });
 function askDeleteCurrent() { pendingCatalogDelete.value = currentId.value; }
@@ -753,13 +919,22 @@ watch(currentId, () => { pendingCatalogDelete.value = null; });
         <button class="view-tab" :class="{ active: view === 'courses' }" @click="switchView('courses')">课程仿真</button>
         <button class="view-tab" :class="{ active: view === 'workbench' }" @click="switchView('workbench')">仿真工作台</button>
       </div>
+      <div class="auth-area">
+        <span v-if="user" class="auth-user">{{ user.displayName || user.username }}</span>
+        <button v-if="user && isAdmin" class="btn small" @click="showAdmin = true">管理后台</button>
+        <button v-if="user" class="btn small" @click="showProfile = true">个人资料</button>
+        <button v-if="user" class="btn small ghost" @click="onLogout">退出</button>
+        <button v-else class="btn small primary" @click="showLogin = true">登录</button>
+      </div>
       <div class="badge" :class="{ live: isDesktop }">{{ isDesktop ? '桌面版 · 资源库已就绪' : '网页版 · 内置资源包' }}</div>
     </header>
+    <p v-if="authMessage" class="auth-toast">{{ authMessage }}</p>
 
     <WorkbenchView
       v-if="view === 'workbench'"
       :works="works"
       :device-types="bundle.deviceTypes"
+      :is-admin="isAdmin"
       @create="onWorkCreate"
       @saved="onWorkSaved"
       @delete="onWorkDelete"
@@ -774,7 +949,7 @@ watch(currentId, () => { pendingCatalogDelete.value = null; });
       :key="editingCourse.id"
       :work="editingCourse"
       :device-types="bundle.deviceTypes"
-      course-mode
+      :course-mode="editingCourseDomain === 'course'"
       @back="backFromCourseEditor"
       @saved="onCourseEditorSaved"
     />
@@ -837,6 +1012,8 @@ watch(currentId, () => { pendingCatalogDelete.value = null; });
           <div class="catalog-path">
             <span class="catalog-crumb">{{ currentCatalog.catName }}</span>
             <span class="catalog-sep">›</span>
+            <span v-if="currentCatalog.official" class="course-badge official">官</span>
+            <span v-else-if="currentCatalog.inCatalog" class="course-badge mine">我的</span>
             <template v-if="currentCatalog.inCatalog">
               <span class="catalog-index">第 <b>{{ currentCatalog.index + 1 }}</b> 节</span>
               <span class="catalog-total">共 {{ currentCatalog.total }} 节</span>
@@ -855,14 +1032,14 @@ watch(currentId, () => { pendingCatalogDelete.value = null; });
               class="btn small"
               data-op="up"
               :disabled="!currentCatalog.canUp"
-              title="在课程目录中上移一位"
+              title="在自己的队列内上移一位"
               @click="onCourseMove(currentId, -1)"
             >↑ 上移</button>
             <button
               class="btn small"
               data-op="down"
               :disabled="!currentCatalog.canDown"
-              title="在课程目录中下移一位"
+              title="在自己的队列内下移一位"
               @click="onCourseMove(currentId, 1)"
             >↓ 下移</button>
             <template v-if="pendingCatalogDelete === currentId">
@@ -870,7 +1047,13 @@ watch(currentId, () => { pendingCatalogDelete.value = null; });
               <button class="btn small danger" data-op="del-confirm" @click="confirmDeleteCurrent">确认删除</button>
               <button class="btn small" data-op="del-cancel" @click="cancelDeleteCurrent">取消</button>
             </template>
-            <button v-else class="btn small danger" data-op="delete" @click="askDeleteCurrent">🗑 删除</button>
+            <button
+              v-else-if="currentCatalog.canDelete"
+              class="btn small danger"
+              data-op="delete"
+              @click="askDeleteCurrent"
+            >🗑 删除</button>
+            <span v-else class="delete-warn">官方课程只读，不可排序或删除</span>
           </div>
         </div>
 
@@ -948,5 +1131,9 @@ watch(currentId, () => { pendingCatalogDelete.value = null; });
         </template>
       </div>
     </div>
+
+    <LoginView v-if="showLogin" @logged-in="onLoggedIn" />
+    <AdminView v-if="showAdmin" @close="showAdmin = false" @edit-circuit="openAdminCircuit" @reordered="reloadBundle" />
+    <ProfileView v-if="showProfile" @close="showProfile = false" @relogin="onProfileRelogin" />
   </div>
 </template>

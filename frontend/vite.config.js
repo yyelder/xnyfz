@@ -24,6 +24,13 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     fs: { allow: [projectRoot] },
+    // 网页端登录/数据接口统一走同域代理，避免跨域 Cookie 问题
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:3001',
+        changeOrigin: true,
+      },
+    },
   },
   build: {
     outDir: path.resolve(__dirname, 'dist'),

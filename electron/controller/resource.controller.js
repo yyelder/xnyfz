@@ -6,12 +6,28 @@ const { ipcMain, dialog } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
-async function pickFolder() {
+/**
+ * 选择导入来源。与网页端对齐：默认选文件夹；mode='files' 时允许多选分散的 JSON 文件，
+ * 对应网页端在不支持目录 API 时的 <input type=file multiple> 降级路径。
+ * @returns {{dir: string|null, files: string[], canceled: boolean}}
+ */
+async function pickImportSource(mode) {
+  const isFiles = mode === 'files';
   const { canceled, filePaths } = await dialog.showOpenDialog({
-    title: '选择作品文件夹',
-    properties: ['openDirectory'],
+    title: isFiles ? '选择电路 JSON 文件（可多选）' : '选择作品文件夹',
+    properties: isFiles ? ['openFile', 'multiSelections'] : ['openDirectory'],
+    filters: isFiles ? [{ name: '电路 JSON', extensions: ['json'] }] : undefined,
   });
-  return canceled || !filePaths.length ? null : filePaths[0];
+  if (canceled || !filePaths.length) return { dir: null, files: [], canceled: true };
+  return isFiles ? { dir: null, files: filePaths, canceled: false } : { dir: filePaths[0], files: [], canceled: false };
+}
+
+/** 与 shared/workbench.js safeFileName 一致的文件名清理（长度上限 80） */
+function safeFileName(name) {
+  return String(name || 'circuit.json')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .slice(0, 80) || 'circuit.json';
 }
 
 function registerResourceController(db) {
