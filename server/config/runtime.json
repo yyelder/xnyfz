@@ -1,0 +1,26 @@
+{
+  "db": {
+    "host": "124.220.55.6",
+    "port": 3306,
+    "user": "simulation",
+    "password": "simulation",
+    "database": "simulation",
+    "charset": "utf8mb4",
+    "connectTimeout": 10000
+  },
+  "phpMyAdmin": {
+    "url": "https://124.220.55.6:8899/phpmyadmin/index.php",
+    "remark": "远程数据库管理入口（当前地址若返回 404 请在此修改）"
+  },
+  "server": {
+    "port": 3001,
+    "apiBase": "http://127.0.0.1:3001",
+    "accountLabel": "服务器账户",
+    "account": "",
+    "remark": "用于登记服务器运维账户等信息，仅作配置展示"
+  },
+  "security": {
+    "cookieName": "scj_session",
+    "sessionHours": 720
+  }
+}
