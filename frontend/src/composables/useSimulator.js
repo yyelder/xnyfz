@@ -122,6 +122,9 @@ export function useSimulator() {
     const after = snapshot.value?.devices[id];
     if (type?.role === 'breaker') {
       log(after?.state === 'closed' && !after?.tripped ? 'on' : 'off', `${label} ${after?.state === 'closed' ? '合闸' : '分闸'}`);
+    } else if (type?.role === 'switch' && type?.group === 'limit') {
+      // 行程开关按「撞块压下 / 松开」记录（同编号的常开、常闭一起动作）
+      log(after?.actuated ? 'on' : 'off', `${label} 撞块${after?.actuated ? '压下' : '松开'}`);
     } else if (type?.role === 'switch') {
       log(after?.closed ? 'on' : 'off', `${label} ${after?.closed ? '闭合' : '断开'}`);
     }
@@ -169,7 +172,8 @@ export function useSimulator() {
       const t = typeOf(dev.id);
       if (!t) continue;
       if (t.role === 'breaker') engine.setState(dev.id, 'closed');
-      if (t.role === 'switch' && t.variant !== '2way') engine.setState(dev.id, 'closed');
+      // 行程开关由撞块驱动、且同编号的常开/常闭是联动的，一键演示不去强行拨动它们
+      if (t.role === 'switch' && t.variant !== '2way' && t.group !== 'limit') engine.setState(dev.id, 'closed');
     }
     compute();
     log('info', '一键演示：主开关已全部合闸');

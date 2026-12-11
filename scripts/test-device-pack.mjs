@@ -126,9 +126,15 @@ console.log('\n[5] 复合行程开关（sq_comp）仿真');
   check('未压下：常开 23-24 断开', !has(pairs, ['23', '24']), JSON.stringify(pairs));
 
   engine.setState('SQX', 'closed');
+  // 复合行程开关同样是「先断后合」：翻转的那一拍常开、常闭全部断开（死区），compute() 内解完第一拍后撤掉
   pairs = engine.conductionPairs(dev, type, engine.groups, engine.timerDone || {});
-  check('压下：常开 23-24 闭合', has(pairs, ['23', '24']), JSON.stringify(pairs));
-  check('压下：常闭 11-12 断开', !has(pairs, ['11', '12']), JSON.stringify(pairs));
+  check('压下瞬间（先断后合）：常闭 11-12 先断开', !has(pairs, ['11', '12']), JSON.stringify(pairs));
+  check('压下瞬间（先断后合）：常开 23-24 尚未闭合', !has(pairs, ['23', '24']), JSON.stringify(pairs));
+
+  engine.compute(Date.now());
+  pairs = engine.conductionPairs(dev, type, engine.groups, engine.timerDone || {});
+  check('压下后：常开 23-24 闭合', has(pairs, ['23', '24']), JSON.stringify(pairs));
+  check('压下后：常闭 11-12 保持断开', !has(pairs, ['11', '12']), JSON.stringify(pairs));
 }
 
 /* ---------------------------------------------------------- 6. 全量求解 */

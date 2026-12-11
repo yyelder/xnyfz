@@ -63,6 +63,34 @@ function groupKeyOf(dev) {
   return dev.id;
 }
 
+/**
+ * 行程开关（撞块压下）—— 同编号的常开 / 常闭行程开关视为同一只开关的触点组。
+ * ------------------------------------------------------------------
+ * 与复合按钮同理：编号相同（SQ1）即联动，压下时常开闭合、常闭断开，松开复原。
+ * 行程开关在引擎里是 role='switch'，但它的 state 语义与普通开关相反且随触点类型变化：
+ *   - 常开型（sq_no）：常态 open（未压下），压下 = closed；
+ *   - 常闭型（sq_nc）：常态 closed（触点导通、未压下），压下 = open；
+ *   - 复合型（sq_comp）：常态 open，压下 = closed（NO 闭合、NC 断开）。
+ * 因此联动必须以「撞块是否压下」这一组状态为准，再换算回各自的 state。
+ */
+function isLimitSwitch(type) {
+  return type?.role === 'switch' && type?.group === 'limit';
+}
+
+/** 由元件自身的 state 反推「撞块是否压下」 */
+function limitActuatedOf(type, state) {
+  if (Array.isArray(type?.polesNO) || Array.isArray(type?.polesNC)) return state === 'closed';
+  if (type?.nc) return state !== 'closed';
+  return state === 'closed';
+}
+
+/** 由「撞块是否压下」换算回该元件应处的 state */
+function limitStateOf(type, actuated) {
+  if (Array.isArray(type?.polesNO) || Array.isArray(type?.polesNC)) return actuated ? 'closed' : 'open';
+  if (type?.nc) return actuated ? 'open' : 'closed';
+  return actuated ? 'closed' : 'open';
+}
+
 function toTypeMap(deviceTypes) {
   if (Array.isArray(deviceTypes)) {
     const map = {};
@@ -141,6 +169,23 @@ export class SimulationEngine {
     for (const dev of this.devices.values()) this.groups[groupKeyOf(dev)] = { energized: false, pressed: false };
     /** 复合按钮组（同一编号下常开、常闭按钮触点都有）—— 这些组翻转时需要「先断后合」死区 */
     this.compoundButtonKeys = this.buildCompoundButtonKeys();
+    /** 行程开关联动组：groupKey → 该组内的行程开关元件 id（同编号即联动） */
+    this.limitGroups = this.buildLimitGroups();
+    /** 复合行程开关组（同编号下常开、常闭触点都有）—— 翻转时同样需要「先断后合」死区 */
+    this.compoundLimitKeys = new Set(
+      [...this.limitGroups.entries()].filter(([, g]) => g.no && g.nc).map(([k]) => k)
+    );
+    for (const [key, g] of this.limitGroups) {
+      const group = this.groups[key] || (this.groups[key] = { energized: false, pressed: false });
+      // 组初始状态取「全部成员都处于压下态」才算压下；默认未压下
+      group.actuated = g.devices.every((id) =>
+        limitActuatedOf(this.types[this.devices.get(id)?.type] || {}, this.rt[id]?.state)
+      );
+      for (const id of g.devices) {
+        const t = this.types[this.devices.get(id)?.type] || {};
+        this.rt[id].state = limitStateOf(t, group.actuated);
+      }
+    }
     /** 通电延时：线圈得电计时 → done；断电延时：线圈失电计时 → active */
     this.timerDone = {};
     this.offTimer = {};
@@ -165,10 +210,59 @@ export class SimulationEngine {
     return new Set([...flags.entries()].filter(([, f]) => f.no && f.nc).map(([k]) => k));
   }
 
+  /**
+   * 行程开关联动组：同一编号下的全部行程开关（sq_no / sq_nc / sq_comp）共用一个
+   * 「撞块是否压下」状态 —— 名称一样，常开常闭就联动。
+   * 返回 Map<groupKey, { devices: string[], no: boolean, nc: boolean }>
+   */
+  buildLimitGroups() {
+    const map = new Map();
+    for (const dev of this.devices.values()) {
+      const type = this.types[dev.type] || {};
+      if (!isLimitSwitch(type)) continue;
+      const key = groupKeyOf(dev);
+      const g = map.get(key) || { devices: [], no: false, nc: false };
+      g.devices.push(dev.id);
+      if (Array.isArray(type.polesNO) || !type.nc) g.no = true;
+      if (Array.isArray(type.polesNC) || type.nc) g.nc = true;
+      map.set(key, g);
+    }
+    return map;
+  }
+
+  /**
+   * 行程开关撞块压下 / 松开：同编号的常开、常闭一起动作（复合行程开关）。
+   * 与 press() 一样，复合组翻转的那一拍打上 dead 标记，实现「先断后合」。
+   */
+  actuateLimit(devId, on) {
+    const dev = this.devices.get(devId);
+    if (!dev) return false;
+    const type = this.types[dev.type] || {};
+    if (!isLimitSwitch(type)) return false;
+    const key = groupKeyOf(dev);
+    const g = this.limitGroups.get(key);
+    if (!g) return false;
+    const next = !!on;
+    const prev = !!this.groups[key]?.actuated;
+    for (const id of g.devices) {
+      const t = this.types[this.devices.get(id)?.type] || {};
+      this.rt[id].state = limitStateOf(t, next);
+    }
+    const group = { ...(this.groups[key] || { energized: false, pressed: false }), actuated: next };
+    // 先断后合：翻转的那一拍该组常开、常闭全部断开，旧的保持回路先释放，下一拍再合上
+    if (prev !== next && this.compoundLimitKeys.has(key)) group.dead = true;
+    else delete group.dead;
+    this.groups[key] = group;
+    return true;
+  }
+
   /** 手动操作开关 / 断路器：state = 'closed' | 'open' | 'a' | 'b' */
   setState(devId, state) {
     const rt = this.rt[devId];
     if (!rt) return false;
+    const type = this.types[this.devices.get(devId)?.type] || {};
+    // 行程开关：按「撞块是否压下」整组联动（同编号常开/常闭一起动作）
+    if (isLimitSwitch(type)) return this.actuateLimit(devId, limitActuatedOf(type, state));
     rt.state = state;
     if (state === 'closed') rt.tripped = false;
     return true;
@@ -183,6 +277,8 @@ export class SimulationEngine {
       rt.state = rt.state === 'a' ? 'b' : 'a';
       return true;
     }
+    // 行程开关：翻转整组的「压下」状态，而不是只翻转被点击的这一只
+    if (isLimitSwitch(type)) return this.actuateLimit(devId, !limitActuatedOf(type, rt.state));
     rt.state = rt.state === 'closed' ? 'open' : 'closed';
     if (rt.state === 'closed') rt.tripped = false;
     return true;
@@ -282,6 +378,21 @@ export class SimulationEngine {
         if (type.variant === '2way') {
           const sel = rt.state === 'b' ? type.polesB : type.polesA;
           return sel || [];
+        }
+        // 行程开关：取联动组的「压下」状态，同编号的常开/常闭一起动作
+        if (isLimitSwitch(type)) {
+          const key = groupKeyOf(dev);
+          // 先断后合死区：翻转的那一拍，常开与常闭全部断开，旧的保持回路在此释放
+          if (groupStates[key]?.dead) return [];
+          const on = !!groupStates[key]?.actuated;
+          if (type.polesNO || type.polesNC) {
+            const out = [];
+            if (on && Array.isArray(type.polesNO)) out.push(...type.polesNO);
+            if (!on && Array.isArray(type.polesNC)) out.push(...type.polesNC);
+            return out;
+          }
+          const closed = type.nc ? !on : on;
+          return closed ? poles : [];
         }
         const on = rt.state === 'closed';
         // 复合行程开关：撞块压下（closed）时 NO 闭合、NC 断开
@@ -588,8 +699,11 @@ export class SimulationEngine {
       // groupStates）虽正确，但符号渲染（button_no / button_nc 用 ctx.pressed）不会动，
       // 用户会看到「同编号按钮按下后另一只没反应」。
       const groupPressed = !!this.groups[groupKeyOf(dev)]?.pressed;
+      // 行程开关同理：state 必须取联动组的「压下」状态，否则同编号另一只的符号不会动
+      const limitActuated = isLimitSwitch(type) ? !!this.groups[groupKeyOf(dev)]?.actuated : null;
       snapshot.devices[dev.id] = {
-        state: rt.state,
+        state: limitActuated === null ? rt.state : limitStateOf(type, limitActuated),
+        actuated: limitActuated === null ? undefined : limitActuated,
         pressed: type.role === 'button' ? groupPressed : rt.pressed,
         tripped: rt.tripped,
         blown: rt.blown,
