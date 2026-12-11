@@ -7,6 +7,7 @@
  * 4. 课程仿真：官方课程排在前，徽标「官」，用户课程徽标「我的」
  */
 import { chromium } from 'playwright-core';
+import { groupKeyOf } from '../shared/ordering.js';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:5176';
 const API = process.env.API_BASE || 'http://127.0.0.1:3001';
@@ -115,6 +116,25 @@ try {
   });
   check('浏览器上下文取得会话', loginResp.ok());
 
+  // 自愈：历史数据可能让同一分组出现重复 order_no（例如被误标官方的自建课程），
+  // 会让管理员「下移」看起来没生效。开跑前按当前顺序把课程两组重新编号一次，
+  // 保证本用例在唯一序号上验证排序；不删除、不改动任何电路的官方标记。
+  const preList = await (await fetch(`${API}/api/circuits/all`, { headers: { Authorization: `Bearer ${token}` } })).json();
+  for (const key of ['course::lighting', 'course::drive']) {
+    const ids = (preList.circuits || [])
+      .filter((c) => groupKeyOf(c) === key)
+      .sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
+      .map((c) => c.id);
+    if (ids.length > 1) {
+      const resp = await fetch(`${API}/api/circuits/reorder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ids }),
+      });
+      console.log(`  · 前置序号自愈 ${key}: ${ids.length} 条, status=${resp.status}`);
+    }
+  }
+
   await page.goto(`${BASE}/?view=courses`);
   await page.waitForSelector('.app-header', { timeout: 20000 });
   await page.waitForTimeout(800);
@@ -153,7 +173,15 @@ try {
   /* ---------------------------------------------------- 3. 管理后台排序移动 */
   const beforeIds = lightGroup.rows.map((r) => r.id);
   await page.locator(`[data-admin-group="course-lighting"] tbody tr[data-circuit-id="${beforeIds[0]}"] [data-op="down"]`).click();
-  await page.waitForTimeout(1500);
+  // 排序后主界面需异步重新拉取资源库，固定等待容易读到刷新前的旧表格
+  await page.waitForFunction(
+    ({ group, expected }) => {
+      const first = document.querySelector(`[data-admin-group="${group}"] tbody tr[data-circuit-id]`);
+      return first?.getAttribute('data-circuit-id') === expected;
+    },
+    { group: 'course-lighting', expected: beforeIds[1] },
+    { timeout: 10000 }
+  ).catch(() => {});
   const adminMsg = await page.locator('.admin-msg').textContent().catch(() => '');
   console.log('  · 管理后台提示：', adminMsg);
   const afterGroup = await readAdminGroup('course', 'lighting');
@@ -270,7 +298,9 @@ try {
   }
   const restoreList = await (await fetch(`${API}/api/circuits/all`, { headers: { Authorization: `Bearer ${token}` } })).json();
   const restored = (restoreList.circuits || [])
-    .filter((c) => c.domain === 'course' && c.category === 'lighting' && c.official)
+    // 只比对内置官方课程的相对顺序：库里可能存在被标记为官方的自建课程，
+    // 它们不参与本次排序，不应让「还原现场」的断言失败。
+    .filter((c) => c.domain === 'course' && c.category === 'lighting' && c.official && SEED_LIGHTING.includes(c.id))
     .sort((a, b) => (a.order || 0) - (b.order || 0))
     .map((c) => c.id);
   check('官方照明课程顺序已还原', JSON.stringify(restored) === JSON.stringify(SEED_LIGHTING),

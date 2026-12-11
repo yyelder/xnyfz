@@ -118,6 +118,90 @@ try {
   // 骨架端子默认未接线；若已接线则应同步相别（e2e-features.mjs 已覆盖接线场景）
   check('相线变更同步到所接导线', !wNet || wNet.phase === 'W', wNet ? wNet.phase : '骨架端子未接线，跳过');
 
+  /* 6. 编号输入健壮性（Electron 偶发「改不了/输不进」的回归）：
+   *    - 逐字符输入、快速输入、IME 组合输入都不能丢字符
+   *    - 边输边生效：草稿编号即时更新
+   */
+  const kmLb = await page.locator('.svg-host text[data-dev-label="KM1NO"]').boundingBox();
+  if (kmLb) await page.mouse.click(kmLb.x + kmLb.width / 2, kmLb.y + kmLb.height / 2);
+  await page.waitForTimeout(120);
+  const numInput2 = page.locator('.editor-side .net-editor .field:has-text("编号") input').first();
+
+  await numInput2.click();
+  await numInput2.press('Control+A');
+  await page.keyboard.type('KM7', { delay: 40 });
+  await page.waitForTimeout(150);
+  st = await draftState();
+  check('编号逐字符输入不丢字符', st.devices.find((d) => d.id === 'KM1NO')?.label === 'KM7', st.devices.find((d) => d.id === 'KM1NO')?.label);
+
+  await numInput2.click();
+  await numInput2.press('Control+A');
+  await page.keyboard.type('ABCDEFGH', { delay: 5 });
+  await page.waitForTimeout(150);
+  st = await draftState();
+  check('编号快速输入不丢字符', st.devices.find((d) => d.id === 'KM1NO')?.label === 'ABCDEFGH', st.devices.find((d) => d.id === 'KM1NO')?.label);
+
+  await numInput2.click();
+  await numInput2.press('Control+A');
+  const imeDone = await page.evaluate(() => {
+    const input = [...document.querySelectorAll('.editor-side .net-editor input')][0];
+    input.focus();
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    for (const s of ['zi', 'zidong']) {
+      input.value = s;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    input.value = '自锁';
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '自锁' }));
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return input.value;
+  });
+  await page.waitForTimeout(150);
+  st = await draftState();
+  const imeLabel = st.devices.find((d) => d.id === 'KM1NO')?.label;
+  check('IME 组合输入中文编号不丢字符', imeLabel === '自锁' && imeDone === '自锁', `${imeLabel}/${imeDone}`);
+
+  /* 7. 同编号常开/常闭按钮 = 复合按钮：运行时按下常开，常开闭合、常闭断开 */
+  await page.evaluate(() => {
+    const s = document.querySelector('.editor-shell')?.__vueParentComponent?.setupState;
+    const d = s.draft;
+    d.devices.splice(0, d.devices.length,
+      { id: 'cbtn_no', type: 'sb_no', label: 'SB1', x: 420, y: 320, rot: 0, props: {} },
+      { id: 'cbtn_nc', type: 'sb_nc', label: 'SB1', x: 620, y: 320, rot: 0, props: {} });
+    d.nets.splice(0, d.nets.length);
+    s.sim.rebuild();
+  });
+  await page.waitForTimeout(120);
+  await page.click('.editor-toolbar button:has-text("运行仿真")');
+  await page.waitForTimeout(120);
+  const btnSnap = () => page.evaluate(() => {
+    const s = document.querySelector('.editor-shell')?.__vueParentComponent?.setupState;
+    const dv = s?.sim?.snapshot?.value?.devices || {};
+    return { no: !!dv.cbtn_no?.closed, nc: !!dv.cbtn_nc?.closed };
+  });
+  let bs = await btnSnap();
+  check('复合按钮未按：常开断、常闭通', !bs.no && bs.nc, JSON.stringify(bs));
+  // 关键：点击「按钮图形的中心」（用户最自然的位置），而非 1px 的推杆细线。
+  // 运行态必须有透明命中矩形覆盖符号中心，否则点击落到背景网格、press 不触发
+  // ——这正是 Electron 桌面端反馈「按下按钮无反应」的根因。
+  const devBox = await page.locator('.svg-host g.dev[data-dev="cbtn_no"]').first().boundingBox();
+  if (devBox) {
+    await page.mouse.move(devBox.x + devBox.width / 2, devBox.y + devBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(220);
+    bs = await btnSnap();
+    check('点击按钮中心即触发（运行态命中区）', bs.no && !bs.nc, JSON.stringify(bs));
+    check('复合按钮按下：常开变闭合、常闭变断开（同编号联动）', bs.no && !bs.nc, JSON.stringify(bs));
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+    bs = await btnSnap();
+    check('复合按钮松开：恢复常开断、常闭通', !bs.no && bs.nc, JSON.stringify(bs));
+  } else {
+    check('运行态按钮命中区存在', false, '未找到按钮元件组');
+  }
+
   check('无未捕获页面异常', pageErrors.length === 0, pageErrors.slice(0, 2).join(' | '));
 } catch (e) {
   check('流程未异常中断', false, String(e.message || e));

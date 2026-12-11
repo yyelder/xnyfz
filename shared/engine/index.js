@@ -139,6 +139,8 @@ export class SimulationEngine {
     /** 触点组状态（线圈得电 / 按钮按下），跨 compute 调用保持，是「自锁」成立的前提 */
     this.groups = {};
     for (const dev of this.devices.values()) this.groups[groupKeyOf(dev)] = { energized: false, pressed: false };
+    /** 复合按钮组（同一编号下常开、常闭按钮触点都有）—— 这些组翻转时需要「先断后合」死区 */
+    this.compoundButtonKeys = this.buildCompoundButtonKeys();
     /** 通电延时：线圈得电计时 → done；断电延时：线圈失电计时 → active */
     this.timerDone = {};
     this.offTimer = {};
@@ -146,6 +148,21 @@ export class SimulationEngine {
     this.protection = { tripped: [], at: null };
     this.snapshot = null;
     this.stable = true;
+  }
+
+  /** 复合按钮组：同一编号下既有常开按钮触点、又有常闭按钮触点（共用一根推杆） */
+  buildCompoundButtonKeys() {
+    const flags = new Map();
+    for (const dev of this.devices.values()) {
+      const type = this.types[dev.type] || {};
+      if (type.role !== 'button') continue;
+      const key = groupKeyOf(dev);
+      const f = flags.get(key) || { no: false, nc: false };
+      if (Array.isArray(type.polesNO) || !type.nc) f.no = true;
+      if (Array.isArray(type.polesNC) || type.nc) f.nc = true;
+      flags.set(key, f);
+    }
+    return new Set([...flags.entries()].filter(([, f]) => f.no && f.nc).map(([k]) => k));
   }
 
   /** 手动操作开关 / 断路器：state = 'closed' | 'open' | 'a' | 'b' */
@@ -177,8 +194,16 @@ export class SimulationEngine {
     if (!dev) return false;
     const key = groupKeyOf(dev);
     const rt = this.rt[devId];
-    rt.pressed = !!down;
-    this.groups[key] = { ...(this.groups[key] || { energized: false }), pressed: !!down };
+    const next = !!down;
+    const prev = !!this.groups[key]?.pressed;
+    rt.pressed = next;
+    const group = { ...(this.groups[key] || { energized: false }), pressed: next };
+    // 复合按钮「先断后合」：状态翻转的那一拍，该组常开、常闭触点先全部断开（dead），
+    // 让依赖旧状态的回路（自锁、互锁）先释放，下一拍再合上目标触点。
+    // 否则松开点动按钮时，常闭触点会和仍处于吸合状态的接触器辅助触点重新搭成自锁，
+    // 「点动」就变成了「连续」。
+    if (prev !== next && this.compoundButtonKeys.has(key)) group.dead = true;
+    this.groups[key] = group;
     return true;
   }
 
@@ -239,7 +264,10 @@ export class SimulationEngine {
         return closed ? poles : [];
       }
       case 'button': {
-        const pressed = !!groupStates[groupKeyOf(dev)]?.pressed;
+        const key = groupKeyOf(dev);
+        // 先断后合死区：翻转的那一拍，常开与常闭全部断开，旧的保持回路在此释放
+        if (groupStates[key]?.dead) return [];
+        const pressed = !!groupStates[key]?.pressed;
         // 复合按钮（一常开 + 一常闭，共用推杆）：按下时 NO 闭合、NC 断开
         if (type.polesNO || type.polesNC) {
           const out = [];
@@ -452,10 +480,18 @@ export class SimulationEngine {
     let iter = 0;
     let stable = false;
     let solution = null;
+    // 「先断后合」死区只生效一拍：解完第一拍立刻撤掉，并强制再解一次
+    let deadKeys = Object.keys(this.groups).filter((k) => this.groups[k]?.dead);
 
     while (iter < MAX_ITER) {
       solution = this.solve(this.groups, this.timerDone, this.offTimer);
       let changed = false;
+
+      if (deadKeys.length) {
+        for (const k of deadKeys) this.groups[k].dead = false;
+        deadKeys = [];
+        changed = true;
+      }
 
       // 1) 线圈得电 → 触点组动作
       for (const dev of this.devices.values()) {
@@ -547,9 +583,14 @@ export class SimulationEngine {
       const type = this.types[dev.type] || {};
       const rt = this.rt[dev.id];
       const dr = solution.devices[dev.id] || {};
+      // 按钮的「按下」必须取联动组状态：press() 只给被点击的那只按钮写 rt.pressed，
+      // 同编号的另一只按钮靠组状态联动。若这里用 rt.pressed，电气判定（conductionPairs 用
+      // groupStates）虽正确，但符号渲染（button_no / button_nc 用 ctx.pressed）不会动，
+      // 用户会看到「同编号按钮按下后另一只没反应」。
+      const groupPressed = !!this.groups[groupKeyOf(dev)]?.pressed;
       snapshot.devices[dev.id] = {
         state: rt.state,
-        pressed: rt.pressed,
+        pressed: type.role === 'button' ? groupPressed : rt.pressed,
         tripped: rt.tripped,
         blown: rt.blown,
         closed: !!dr.closed,

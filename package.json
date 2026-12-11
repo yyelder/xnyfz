@@ -16,12 +16,13 @@
     "server": "node server/index.js",
     "test:engine": "node scripts/test-engine.mjs",
     "test:linkage": "node scripts/test-linkage.mjs && node scripts/test-rename-linkage.mjs",
+    "test:jog": "node scripts/test-jog.mjs",
     "test:wiring": "node scripts/test-wiring-ux.mjs",
     "test:newfeatures": "node scripts/test-new-features.mjs",
     "test:notestag": "node scripts/test-notes-tag.mjs",
     "test:auth-ui": "node scripts/e2e-auth-ui.mjs",
     "test:electron-login": "node scripts/e2e-electron-login.mjs",
-    "test:e2e": "node scripts/e2e-electron-login.mjs && node scripts/e2e-auth-ui.mjs && node scripts/e2e-editor.mjs && node scripts/e2e-features.mjs && node scripts/e2e-linkage.mjs && node scripts/e2e-props.mjs && node scripts/e2e-wiring-ux.mjs && node scripts/e2e-new-features.mjs && node scripts/e2e-notes-tag.mjs && node scripts/e2e-marquee-course.mjs && node scripts/e2e-seg-tag-drag.mjs && node scripts/e2e-sidebar-fold.mjs && node scripts/e2e-course-catalog.mjs && node scripts/e2e-ordering-ui.mjs && node scripts/e2e-course-edit.mjs && node scripts/e2e-bus-move.mjs && node scripts/e2e-wire-terminal.mjs && node scripts/e2e-workbench.mjs && node scripts/e2e-work-files.mjs && node scripts/e2e-desktop-bridge.mjs",
+    "test:e2e": "node scripts/test-workfiles-ipc.mjs && node scripts/test-jog.mjs && node scripts/e2e-electron-login.mjs && node scripts/e2e-auth-ui.mjs && node scripts/e2e-editor.mjs && node scripts/e2e-features.mjs && node scripts/e2e-linkage.mjs && node scripts/e2e-jog.mjs && node scripts/e2e-props.mjs && node scripts/e2e-wiring-ux.mjs && node scripts/e2e-new-features.mjs && node scripts/e2e-notes-tag.mjs && node scripts/e2e-marquee-course.mjs && node scripts/e2e-seg-tag-drag.mjs && node scripts/e2e-sidebar-fold.mjs && node scripts/e2e-course-catalog.mjs && node scripts/e2e-ordering-ui.mjs && node scripts/e2e-course-edit.mjs && node scripts/e2e-bus-move.mjs && node scripts/e2e-wire-terminal.mjs && node scripts/e2e-workbench.mjs && node scripts/e2e-work-files.mjs && node scripts/e2e-desktop-bridge.mjs",
     "seed:dump": "node scripts/dump-db.mjs",
     "test:devices": "node scripts/test-device-pack.mjs",
     "test:timer": "node scripts/test-timer-symbols.mjs",
@@ -35,7 +36,8 @@
     "preview:kt": "node scripts/gen-kt-preview.mjs",
     "preview:symbols": "node scripts/gen-symbol-preview.mjs",
     "test:ordering-db": "node scripts/test-ordering-db.mjs",
-    "test:ordering-ui": "node scripts/e2e-ordering-ui.mjs"
+    "test:ordering-ui": "node scripts/e2e-ordering-ui.mjs",
+    "test:workfiles-ipc": "node scripts/test-workfiles-ipc.mjs"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -57,6 +59,7 @@
   "build": {
     "appId": "cn.scj.elec.sim",
     "productName": "省常技电气仿真",
+    "icon": "build/icon.ico",
     "directories": {
       "output": "dist_electron"
     },
@@ -66,6 +69,7 @@
       "shared/**/*",
       "resources/**/*",
       "frontend/dist/**/*",
+      "build/icon.*",
       "package.json"
     ],
     "win": {

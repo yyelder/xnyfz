@@ -252,9 +252,14 @@ function armNote() {
   selected.value = null;
 }
 /* 工具栏「编辑元件」：聚焦右侧属性面板的编号输入框 */
+const labelInputRef = ref(null);
 function focusDevEditor() {
   if (!selected.value) return;
-  document.querySelector('.editor-side .net-editor input')?.focus();
+  nextTick(() => {
+    const el = labelInputRef.value;
+    if (el) { el.focus(); el.select?.(); return; }
+    document.querySelector('.editor-side .net-editor input')?.focus();
+  });
 }
 
 const PHASE_CYCLE = ['U', 'V', 'W', 'N', 'PE'];
@@ -837,30 +842,58 @@ function editNetLabel(id) {
  */
 const labelDraft = ref('');
 let labelEditSnapshot = null;
+let labelSyncingSelection = false; // 选中元件切换时载入草稿，抑制这一次的写回
+let labelRebuildTimer = null;
+
+/**
+ * 选中元件变化 → 把该元件的编号载入输入框。
+ * 注意：Electron 下心跳/官方同步可能让组件重渲染，但这里只在「元件 id 真正变化」时同步，
+ * 不会在用户输入过程中覆盖草稿（这正是「编号偶尔改不了」的旧根因之一）。
+ */
 watch(
   () => devOfSelected.value?.id,
   () => {
+    labelSyncingSelection = true;
     labelDraft.value = devOfSelected.value?.label || '';
     labelEditSnapshot = null;
+    nextTick(() => { labelSyncingSelection = false; });
   },
   { immediate: true }
 );
 
-function onLabelInput(e) {
+/**
+ * 输入框内容 → 实时写回 draft。改为 v-model + watch 的原因：
+ *  1. Vue 的 v-model 内置 IME composition 保护，中文输入法组词期间不会把拼音中间态写回草稿，
+ *     也不会在此期间因组件重渲染把输入框内容覆盖掉（旧 :value + @input 在 Electron 下会）。
+ *  2. 引擎重建改为轻量防抖：逐键 rebuild 会重建整个引擎并求解，桌面端渲染较慢时与 200ms
+ *     心跳叠加，出现卡顿/丢字符；防抖 50ms 既保持「边输边生效」的联动，又避免抖动。
+ */
+watch(labelDraft, (raw) => {
+  if (labelSyncingSelection) return;
   const dev = devOfSelected.value;
   if (!dev) return;
   if (labelEditSnapshot === null) labelEditSnapshot = snap();
-  labelDraft.value = e.target.value;
-  const v = String(e.target.value || '').trim();
+  const v = String(raw || '').trim();
   dev.label = v || dev.id;
   if (dev.props && 'group' in dev.props) {
     const next = { ...dev.props };
     delete next.group;
     dev.props = next;
   }
-  sim.rebuild();
-}
+  clearTimeout(labelRebuildTimer);
+  labelRebuildTimer = setTimeout(() => {
+    labelRebuildTimer = null;
+    sim.rebuild();
+  }, 50);
+});
+
 function onLabelBlur() {
+  // 失焦时立即重建一次，保证联动与图上编号最终一致，再压入历史
+  if (labelRebuildTimer !== null) {
+    clearTimeout(labelRebuildTimer);
+    labelRebuildTimer = null;
+    sim.rebuild();
+  }
   if (labelEditSnapshot !== null && labelEditSnapshot !== snap()) {
     history.value.push(labelEditSnapshot);
     if (history.value.length > 80) history.value.shift();
@@ -1365,7 +1398,7 @@ function onKey(e) {
         <div class="side-scroll">
           <div v-if="devOfSelected && !running" class="net-editor">
             <div class="net-editor-title">元件属性</div>
-            <div class="field"><span>编号</span><input class="text-input" :value="labelDraft" @input="onLabelInput" @blur="onLabelBlur" @keydown.enter="$event.target.blur()" /></div>
+            <div class="field"><span>编号</span><input ref="labelInputRef" class="text-input" v-model="labelDraft" @blur="onLabelBlur" @keydown.enter="$event.target.blur()" /></div>
             <div v-if="LINKAGE_PREFIX[devOfSelected.type]" class="field-hint">按编号自动联动：把线圈与触点的编号写成同一个（如都为 KM2），即自动关联，无需额外设置。</div>
             <div v-if="devOfSelected.type === 'pwr_terminal'" class="field">
               <span>相线（选择）</span>

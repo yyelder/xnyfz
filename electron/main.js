@@ -70,6 +70,9 @@ function buildAppMenu() {
   return Menu.buildFromTemplate(template);
 }
 
+/** 应用图标（打包后位于 app.asar/build，已列入 electron-builder files 白名单） */
+const APP_ICON = path.join(__dirname, '..', 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1500,
@@ -77,6 +80,7 @@ function createWindow() {
     minWidth: 1200,
     minHeight: 760,
     show: false,
+    icon: APP_ICON,
     backgroundColor: '#e9eef5',
     title: '省常技电气仿真',
     webPreferences: {

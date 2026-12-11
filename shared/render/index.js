@@ -545,11 +545,13 @@ function renderNote(note, { interactive, selected }) {
     // 小触点符号（常开/常闭）只有一条 20px 窄条，命中区向左右各扩 22px，
     // 覆盖符号与编号文字之间的空隙，避免点击「元件视觉中心」却命中背景网格。
     const hitPadX = Math.max(10, 22);
-    const hitRect = interactive
-      ? `<rect x="${b.minX - hitPadX}" y="${b.minY - 12}" width="${b.maxX - b.minX + hitPadX * 2}" height="${
-          b.maxY - b.minY + 24
-        }" fill="transparent" style="pointer-events:all"/>`
-      : '';
+    // 运行态（interactive=false）同样需要命中区：仿真按钮靠点击 data-dev 触发 press，
+    // 而按钮符号由细线构成、中心为空白，若只在构建态生成命中矩形，用户点按钮视觉中心
+    // 会落到背景网格上，导致「按下按钮无反应」。运行态统一给元件一个透明命中矩形，
+    // 点击落到该矩形时 e.target.closest('[data-dev]') 仍能命中，走 press / activate 分支。
+    const hitRect = `<rect x="${b.minX - hitPadX}" y="${b.minY - 12}" width="${b.maxX - b.minX + hitPadX * 2}" height="${
+      b.maxY - b.minY + 24
+    }" fill="transparent" style="pointer-events:all"/>`;
     const selRect = isSel
       ? `<rect x="${b.minX - 12}" y="${b.minY - 12}" width="${b.maxX - b.minX + 24}" height="${
           b.maxY - b.minY + 24

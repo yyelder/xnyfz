@@ -131,6 +131,18 @@ const check = (name, ok, extra = '') => {
   e.press('no', true); // 按下常开元件，group=SB3 应带动同组常闭
   s = e.compute(Date.now());
   check('复合按钮按下：常开闭合/常闭断开（同组联动）', !!s.devices.no?.closed && !s.devices.nc?.closed);
+
+  // 快照里的 pressed 必须是「组按下」状态：press() 只给被点击的那只写 rt.pressed，
+  // 符号渲染（button_no/button_nc 用 ctx.pressed）依赖快照 pressed。若同组另一只仍是 false，
+  // 电气判定虽对，但图上推杆/刀身不动——即桌面端反馈的「按下后另一只按钮没反应」。
+  check('复合按钮按下：两只按钮快照 pressed 均为 true（渲染联动）',
+    !!s.devices.no?.pressed && !!s.devices.nc?.pressed,
+    JSON.stringify({ no: s.devices.no?.pressed, nc: s.devices.nc?.pressed }));
+  e.press('no', false);
+  s = e.compute(Date.now());
+  check('复合按钮松开：两只按钮快照 pressed 均复位',
+    !s.devices.no?.pressed && !s.devices.nc?.pressed,
+    JSON.stringify({ no: s.devices.no?.pressed, nc: s.devices.nc?.pressed }));
 }
 
 console.log(`\n=== 联动诊断：${pass} 通过 / ${fail} 失败 ===`);

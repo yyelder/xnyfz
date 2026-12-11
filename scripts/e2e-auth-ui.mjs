@@ -65,14 +65,16 @@ try {
   check('管理后台含独立的工作台/课程电路页签', tabs.includes('工作台电路') && tabs.includes('课程电路'), tabs.join('/'));
 
   await page.locator('.admin-tabs button', { hasText: '工作台电路' }).click();
-  await page.waitForTimeout(400); // 等待分组内容按新页签重渲染
+  // 分组表格数据来自异步接口，固定等待在慢机器上会读到尚未填充的空表；等电路行出现再断言
+  await page.waitForSelector('.admin-group tbody tr[data-circuit-id]', { timeout: 8000 }).catch(() => {});
   check('工作台电路页独立展示', await page.locator('.admin-filter strong', { hasText: '仿真工作台电路' }).isVisible());
   const wbGroups = await page.locator('.admin-group .admin-group-name').allTextContents();
   check('工作台页按照明/电力拖动分成两组', wbGroups.join('/') === '照明电路/电力拖动电路', wbGroups.join('/'));
-  check('分组内提供上移/下移排序按钮', (await page.locator('.admin-group [data-op="up"], .admin-group [data-op="down"]').count()) > 0, '');
+  const moveButtons = await page.locator('.admin-group [data-op="up"], .admin-group [data-op="down"]').count();
+  check('分组内提供上移/下移排序按钮', moveButtons > 0, `按钮数=${moveButtons}`);
 
   await page.locator('.admin-tabs button', { hasText: '课程电路' }).click();
-  await page.waitForTimeout(400); // 等待分组内容按新页签重渲染
+  await page.waitForSelector('.admin-group tbody tr', { timeout: 8000 }).catch(() => {});
   check('课程电路页独立展示', await page.locator('.admin-filter strong', { hasText: '课程仿真电路' }).isVisible());
   const courseGroups = await page.locator('.admin-group .admin-group-name').allTextContents();
   check('课程页按照明/电力拖动分成两组', courseGroups.join('/') === '照明电路/电力拖动电路', courseGroups.join('/'));
