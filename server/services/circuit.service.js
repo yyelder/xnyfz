@@ -38,6 +38,24 @@ async function listForUser(user) {
   return rows.map((r) => toDoc(r, r.official ? sync.get(r.id) : null));
 }
 
+/** 归属人信息表（id → 用户行），管理后台需要据此区分「管理员电路」与「普通用户电路」 */
+async function ownerMap() {
+  const rows = await query('SELECT id, username, role, display_name, college FROM users');
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+/** 给电路文档补上归属人账号 / 角色 / 姓名 / 学院（官方电路无归属人） */
+function withOwner(doc, owners) {
+  const o = doc.ownerId ? owners.get(doc.ownerId) : null;
+  return {
+    ...doc,
+    ownerName: o?.username || null,
+    ownerRole: o?.role || null,
+    ownerDisplayName: o?.display_name || '',
+    ownerCollege: o?.college || '',
+  };
+}
+
 async function listOfficial() {
   const rows = await query('SELECT * FROM circuits WHERE deleted = 0 AND official = 1 ORDER BY kind, order_no');
   return rows.map((r) => toDoc(r, null));
@@ -45,7 +63,37 @@ async function listOfficial() {
 
 async function listAll() {
   const rows = await query('SELECT * FROM circuits WHERE deleted = 0 ORDER BY official DESC, kind, order_no');
-  return rows.map((r) => toDoc(r, null));
+  const owners = await ownerMap();
+  return rows.map((r) => withOwner(toDoc(r, null), owners));
+}
+
+/** 回收站：已软删除（deleted = 1）的电路，管理员可见，可导出 / 恢复 / 彻底删除 */
+async function listTrash() {
+  const rows = await query('SELECT * FROM circuits WHERE deleted = 1 ORDER BY updated_at DESC');
+  const owners = await ownerMap();
+  return rows.map((r) => ({ ...withOwner(toDoc(r, null), owners), deletedAt: r.updated_at }));
+}
+
+/** 从回收站恢复：恢复后重新出现在所属域（课程 / 工作台）的列表里 */
+async function restoreCircuit(actor, id) {
+  if (actor.role !== 'admin') throw Errors.forbidden('仅管理员可恢复电路');
+  const rows = await query('SELECT * FROM circuits WHERE id = ? AND deleted = 1', [id]);
+  if (!rows.length) throw Errors.notFound('回收站中没有这条电路');
+  const row = rows[0];
+  await query('UPDATE circuits SET deleted = 0, updated_by = ? WHERE id = ?', [actor.id, id]);
+  // 官方电路恢复后要重新通知所有用户同步
+  if (row.official) await markPendingForAll(id, row.version);
+  return getForUser(actor, id);
+}
+
+/** 彻底删除：物理删除记录，不可恢复（导出后再执行更安全） */
+async function purgeCircuit(actor, id) {
+  if (actor.role !== 'admin') throw Errors.forbidden('仅管理员可彻底删除电路');
+  const rows = await query('SELECT id FROM circuits WHERE id = ? AND deleted = 1', [id]);
+  if (!rows.length) throw Errors.notFound('回收站中没有这条电路');
+  await query('DELETE FROM official_sync WHERE circuit_id = ?', [id]);
+  await query('DELETE FROM circuits WHERE id = ?', [id]);
+  return { purged: true };
 }
 
 async function getForUser(user, id) {
@@ -245,9 +293,12 @@ module.exports = {
   listForUser,
   listOfficial,
   listAll,
+  listTrash,
   getForUser,
   saveCircuit,
   deleteCircuit,
+  restoreCircuit,
+  purgeCircuit,
   setOfficial,
   reorderCircuits,
   ackSync,

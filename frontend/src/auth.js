@@ -154,6 +154,10 @@ export const api = {
   listCircuits: () => request('/circuits').then((d) => d.circuits),
   listOfficial: () => request('/circuits/official').then((d) => d.circuits),
   listAllCircuits: () => request('/circuits/all').then((d) => d.circuits),
+  /** 回收站：已删除的电路（仅管理员） */
+  listTrashCircuits: () => request('/circuits/trash').then((d) => d.circuits),
+  restoreCircuit: (id) => request(`/circuits/${encodeURIComponent(id)}/restore`, { method: 'POST' }).then((d) => d.circuit),
+  purgeCircuit: (id) => request(`/circuits/${encodeURIComponent(id)}/purge`, { method: 'DELETE' }),
   saveCircuit: (doc) => request('/circuits', { method: 'POST', body: JSON.stringify(doc) }).then((d) => d.circuit),
   deleteCircuit: (id) => request(`/circuits/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   setOfficial: (id, official) => request(`/circuits/${encodeURIComponent(id)}/official`, { method: 'POST', body: JSON.stringify({ official }) }).then((d) => d.circuit),

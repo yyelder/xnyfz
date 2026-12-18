@@ -146,7 +146,7 @@ try {
   // 管理员登录后后台默认打开；若未打开则点入口
   if ((await page.locator('.admin-panel').count()) === 0) await adminBtn.first().click();
   await page.waitForSelector('.admin-panel');
-  await page.click('.admin-tabs button:has-text("课程电路")');
+  await page.click('.admin-tabs button:text-is("课程电路")');
   // 后台数据是异步拉取的，等表格真正渲染出数据行再读，避免偶发空列表
   await page.waitForSelector('[data-admin-group="course-lighting"] tbody tr[data-circuit-id]', { timeout: 15000 });
 
@@ -198,7 +198,7 @@ try {
     await page.locator('.auth-area button', { hasText: '管理后台' }).first().click();
   }
   await page.waitForSelector('.admin-panel');
-  await page.click('.admin-tabs button:has-text("课程电路")');
+  await page.click('.admin-tabs button:text-is("课程电路")');
   await page.waitForSelector('[data-admin-group="course-lighting"] tbody tr[data-circuit-id]', { timeout: 15000 });
   await page.waitForTimeout(600);
   const reloadGroup = await readAdminGroup('course', 'lighting');

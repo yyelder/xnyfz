@@ -448,6 +448,25 @@ select.text-input:focus { border-color: var(--accent); }
 }
 .net-editor-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
+/* ---------- 文字颜色（工具栏取色器 + 属性面板色板） ---------- */
+.text-color {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 26px; border: 1px solid var(--border); border-radius: 6px;
+  background: #fff; cursor: pointer; padding: 0;
+}
+.text-color input[type="color"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; border: 0; padding: 0; }
+.text-color-dot { width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.18); pointer-events: none; }
+.color-swatches { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.color-swatch {
+  width: 22px; height: 22px; border-radius: 6px; border: 1px solid rgba(0,0,0,.16);
+  cursor: pointer; padding: 0;
+}
+.color-swatch.active { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--accent); }
+.color-input {
+  width: 28px; height: 24px; padding: 0; border: 1px solid var(--border);
+  border-radius: 6px; background: #fff; cursor: pointer;
+}
+
 /* ---------- 框选多选面板 ---------- */
 .multi-chip-list { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 8px; }
 .multi-chip {

@@ -290,8 +290,9 @@ async function onWorkPublish(workDoc) {
 
 /**
  * 删除课程目录中的一项：
- *  - 官方课程（服务端官方标记）：普通用户一律禁止删除，管理员在课程视图里只做本地隐藏
- *  - 本地内置课程：记入覆盖表 hidden（不改只读资源包，可清缓存恢复）
+ *  - 官方课程（服务端官方标记）：普通用户一律禁止删除；管理员删除时同步软删除服务端记录，
+ *    使管理后台「课程电路」不再显示，并进入管理后台「回收站」（可导出文件 / 恢复）
+ *  - 未登录（纯本地模式）：官方课程只做本地隐藏（不改只读资源包，可清缓存恢复）
  *  - 用户课程（我的电路 / 已加入课程）：从资源库真正删除
  */
 async function onCourseDelete(id) {
@@ -303,7 +304,20 @@ async function onCourseDelete(id) {
     return;
   }
   if (isOfficialCircuit(c)) {
-    if (!catalog.hidden.includes(id)) catalog.hidden.push(id);
+    if (isLoggedIn()) {
+      // 登录态（含管理员）：走服务端软删除 → 管理后台课程电路不再显示，进回收站
+      try {
+        await deleteCircuit(id);
+      } catch (e) {
+        authMessage.value = `删除失败：${e?.message || e}`;
+        window.setTimeout(() => (authMessage.value = ''), 4000);
+        return;
+      }
+      bundle.value.circuits = bundle.value.circuits.filter((x) => x.id !== id);
+      catalog.hidden = catalog.hidden.filter((x) => x !== id);
+    } else if (!catalog.hidden.includes(id)) {
+      catalog.hidden.push(id);
+    }
   } else {
     await deleteCircuit(id);
     bundle.value.circuits = bundle.value.circuits.filter((x) => x.id !== id);
@@ -433,9 +447,32 @@ onMounted(async () => {
   await bootstrap();
 });
 
+/** 管理后台改动电路（删除 / 恢复 / 排序）后刷新资源库，保持前台目录与后台一致 */
+async function reloadBundle() {
+  try {
+    const prevId = currentId.value;
+    bundle.value = await loadBundle();
+    if (buildMode.value) return;
+    const stillThere = prevId && bundle.value.circuits.some((c) => c.id === prevId);
+    if (stillThere) {
+      const c = bundle.value.circuits.find((x) => x.id === prevId);
+      if (c && c.kind !== 'work') openCourse(prevId);
+      return;
+    }
+    const first = visibleCourses()[0];
+    if (first) openCourse(first.id);
+    else currentId.value = null;
+  } catch (e) {
+    authMessage.value = `数据刷新失败：${e?.message || e}`;
+    window.setTimeout(() => (authMessage.value = ''), 4000);
+  }
+}
+
 async function onLoggedIn() {
   showLogin.value = false;
   editingCourseId.value = null;
+  // 清掉登录前（未登录态）留下的加载提示，避免登录成功后还挂着旧错误
+  authMessage.value = '';
   await bootstrap();
   if (isAdmin.value) showAdmin.value = true;
 }

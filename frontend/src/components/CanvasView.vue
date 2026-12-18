@@ -24,6 +24,7 @@ const props = defineProps({
   selectedSeg: { type: Number, default: null }, // 当前选中的导线段（polyline 索引），用于段级删除
   selectedNote: { type: String, default: null },
   armedNote: { type: Boolean, default: false }, // 「说明文本」放置模式
+  armedText: { type: Boolean, default: false }, // 「文字」放置模式（纯文字，可设颜色）
   showPins: { type: Boolean, default: false },
   armedType: { type: String, default: null }, // 待放置的元件类型
   wiring: { type: Boolean, default: false },
@@ -35,7 +36,7 @@ const emit = defineEmits([
   'place', 'device-move', 'device-delete', 'wire-finish', 'wire-cancel', 'wire-to-net',
   'wire-net-to-pin', 'wire-net-to-net',
   'wire-delete', 'wire-delete-segs', 'edit-net-label', 'label-move',
-  'select-note', 'note-move', 'note-delete', 'place-note', 'edit-net-tag', 'edit-note',
+  'select-note', 'note-move', 'note-delete', 'place-note', 'place-text', 'edit-net-tag', 'edit-note',
   'marquee-select', 'devices-move', 'tag-move', 'bus-move', 'place-terminal',
 ]);
 
@@ -796,6 +797,10 @@ function onSvgDown(e) {
   if (isBuild.value && !props.locked && point) {
     if (props.armedNote) {
       emit('place-note', snapPt(point));
+      return;
+    }
+    if (props.armedText) {
+      emit('place-text', snapPt(point));
       return;
     }
     if (props.armedType) {

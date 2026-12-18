@@ -227,23 +227,39 @@ function wrapNoteText(text, maxW, size) {
 }
 
 /**
- * 说明文本卡片：文字 + 可选图片（图片可在文字左侧 / 右侧 / 上方）。
- * 数据字段：{ id, text, x, y, w, fontSize, color, image(dataURL), imagePos, imageWidth, imageAspect }
- * 交互：整卡可拖动（data-note），点击可选中改属性。
+ * 颜色安全化：文字颜色来自用户输入，写进 SVG 属性前必须校验，
+ * 只接受 #rgb / #rrggbb / 颜色名 / rgb()，其余一律回退到默认色。
+ */
+function safeColor(value, fallback) {
+  const v = String(value || '').trim();
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) return v;
+  if (/^[a-z]{3,20}$/i.test(v)) return v;
+  if (/^rgba?\(\s*[\d.,\s%]+\)$/i.test(v)) return v;
+  return fallback;
+}
+
+/**
+ * 说明文本卡片 / 纯文字标注：
+ *   - 卡片（默认）：文字 + 可选图片（图片可在文字左侧 / 右侧 / 上方）
+ *   - 纯文字（plain = true）：只有文字本身，没有底框与「说明」角标，用于自由标注
+ * 数据字段：{ id, text, x, y, w, fontSize, color, plain, image(dataURL), imagePos, imageWidth, imageAspect }
+ * 交互：整块可拖动（data-note），点击可选中改属性（含文字颜色）。
  */
 function renderNote(note, { interactive, selected }) {
+  const plain = !!note.plain;
   const size = Number(note.fontSize) || NOTE_FONT;
   const lh = Math.round(size * 1.6);
   const textW = Math.max(90, Number(note.w) || 240);
   const lines = wrapNoteText(note.text, textW, size);
   const textH = Math.max(lh, lines.length * lh);
-  const hasImg = !!note.image;
+  const hasImg = !plain && !!note.image;
   const imgW = hasImg ? Math.max(40, Number(note.imageWidth) || 160) : 0;
   const aspect = hasImg ? Math.max(0.2, Math.min(5, Number(note.imageAspect) || 0.66)) : 0.66;
   const imgH = hasImg ? imgW / aspect : 0;
   const gap = hasImg ? 10 : 0;
   const pos = note.imagePos || 'right';
 
+  const PAD = plain ? 4 : NOTE_PAD;
   let boxW;
   let boxH;
   let textX;
@@ -251,39 +267,40 @@ function renderNote(note, { interactive, selected }) {
   let imgX = 0;
   let imgY = 0;
   if (!hasImg) {
-    boxW = textW + NOTE_PAD * 2;
-    boxH = textH + NOTE_PAD * 2;
-    textX = NOTE_PAD;
-    textY = NOTE_PAD;
+    boxW = textW + PAD * 2;
+    boxH = textH + PAD * 2;
+    textX = PAD;
+    textY = PAD;
   } else if (pos === 'top') {
-    boxW = Math.max(textW, imgW) + NOTE_PAD * 2;
-    boxH = imgH + gap + textH + NOTE_PAD * 2;
-    imgX = NOTE_PAD + (boxW - NOTE_PAD * 2 - imgW) / 2;
-    imgY = NOTE_PAD;
-    textX = NOTE_PAD;
-    textY = NOTE_PAD + imgH + gap;
+    boxW = Math.max(textW, imgW) + PAD * 2;
+    boxH = imgH + gap + textH + PAD * 2;
+    imgX = PAD + (boxW - PAD * 2 - imgW) / 2;
+    imgY = PAD;
+    textX = PAD;
+    textY = PAD + imgH + gap;
   } else if (pos === 'left') {
-    boxW = imgW + gap + textW + NOTE_PAD * 2;
-    boxH = Math.max(imgH, textH) + NOTE_PAD * 2;
-    imgX = NOTE_PAD;
-    imgY = NOTE_PAD;
-    textX = NOTE_PAD + imgW + gap;
-    textY = NOTE_PAD;
+    boxW = imgW + gap + textW + PAD * 2;
+    boxH = Math.max(imgH, textH) + PAD * 2;
+    imgX = PAD;
+    imgY = PAD;
+    textX = PAD + imgW + gap;
+    textY = PAD;
   } else {
-    boxW = textW + gap + imgW + NOTE_PAD * 2;
-    boxH = Math.max(imgH, textH) + NOTE_PAD * 2;
-    textX = NOTE_PAD;
-    textY = NOTE_PAD;
-    imgX = NOTE_PAD + textW + gap;
-    imgY = NOTE_PAD;
+    boxW = textW + gap + imgW + PAD * 2;
+    boxH = Math.max(imgH, textH) + PAD * 2;
+    textX = PAD;
+    textY = PAD;
+    imgX = PAD + textW + gap;
+    imgY = PAD;
   }
 
   const showPlaceholder = interactive && !String(note.text || '').trim();
-  const lineEls = (showPlaceholder ? ['双击输入说明文字…'] : lines)
+  const textColor = safeColor(note.color, plain ? C.ink : C.noteText);
+  const lineEls = (showPlaceholder ? [plain ? '双击输入文字…' : '双击输入说明文字…'] : lines)
     .map(
       (ln, i) =>
         `<text x="${textX}" y="${textY + size + i * lh}" font-size="${size}" font-family="${FONT}" fill="${
-          showPlaceholder ? C.muted : note.color || C.noteText
+          showPlaceholder ? C.muted : textColor
         }" ${showPlaceholder ? 'font-style="italic"' : ''}>${esc(ln)}</text>`
     )
     .join('');
@@ -296,18 +313,24 @@ function renderNote(note, { interactive, selected }) {
 
   const border = selected ? C.accent : C.noteBorder;
   const borderDash = selected ? 'stroke-dasharray="6 4"' : '';
+  /* 纯文字不画底框与「说明」角标；选中时只给一圈虚线，提示当前可编辑 */
+  const boxEl = plain
+    ? selected
+      ? `<rect class="note-box" x="0" y="0" width="${boxW}" height="${boxH}" rx="4" fill="none" stroke="${C.accent}" stroke-width="1.2" stroke-dasharray="5 4"/>`
+      : ''
+    : `<rect class="note-box" x="0" y="0" width="${boxW}" height="${boxH}" rx="8" fill="${
+        C.noteBg
+      }" fill-opacity="0.94" stroke="${border}" stroke-width="${selected ? 1.8 : 1.2}" ${borderDash}/>`;
 
   return `
-    <g class="note" data-note="${note.id}" style="cursor:${interactive ? 'move' : 'default'}">
+    <g class="note${plain ? ' note-plain' : ''}" data-note="${note.id}" style="cursor:${interactive ? 'move' : 'default'}">
       <g transform="translate(${Number(note.x) || 0} ${Number(note.y) || 0})">
-        <rect class="note-box" x="0" y="0" width="${boxW}" height="${boxH}" rx="8" fill="${
-          C.noteBg
-        }" fill-opacity="0.94" stroke="${border}" stroke-width="${selected ? 1.8 : 1.2}" ${borderDash}/>
+        ${boxEl}
         ${hasImg ? `<rect x="${imgX - 1}" y="${imgY - 1}" width="${imgW + 2}" height="${imgH + 2}" rx="4" fill="none" stroke="${C.noteBorder}" stroke-width="1"/>` : ''}
         ${imgEl}
         ${lineEls}
         ${interactive ? `<rect class="note-hit" x="0" y="0" width="${boxW}" height="${boxH}" fill="transparent"/>` : ''}
-        <text x="${boxW - 8}" y="${boxH - 6}" font-size="9" fill="${C.noteTitle}" text-anchor="end" font-family="${FONT}" opacity="0.55">说明</text>
+        ${plain ? '' : `<text x="${boxW - 8}" y="${boxH - 6}" font-size="9" fill="${C.noteTitle}" text-anchor="end" font-family="${FONT}" opacity="0.55">说明</text>`}
       </g>
     </g>`;
 }

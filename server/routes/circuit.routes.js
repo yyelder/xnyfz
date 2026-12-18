@@ -12,6 +12,19 @@ router.get('/all', requireAdmin(async (_req, res) => {
   res.json({ ok: true, circuits: await circuitService.listAll() });
 }));
 
+/* 回收站：只列出已删除的电路，支持导出文件、恢复、彻底删除（仅管理员） */
+router.get('/trash', requireAdmin(async (_req, res) => {
+  res.json({ ok: true, circuits: await circuitService.listTrash() });
+}));
+
+router.post('/:id/restore', requireAdmin(async (req, res) => {
+  res.json({ ok: true, circuit: await circuitService.restoreCircuit(req.user, req.params.id) });
+}));
+
+router.delete('/:id/purge', requireAdmin(async (req, res) => {
+  res.json({ ok: true, ...(await circuitService.purgeCircuit(req.user, req.params.id)) });
+}));
+
 router.post('/sync/ack', requireAuth(async (req, res) => {
   await circuitService.ackSync(req.user.id, req.body?.ids);
   res.json({ ok: true });

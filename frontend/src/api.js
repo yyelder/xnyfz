@@ -127,6 +127,53 @@ export async function resetResources() {
 
 /* ------------------------------------------------------------ 作品文件导出 / 导入 */
 
+/** 文件名安全化：去掉系统不允许的字符 */
+function safeFileName(name, fallback = 'circuit') {
+  const cleaned = String(name || '').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim();
+  return cleaned || fallback;
+}
+
+/**
+ * 把一组电路转成待写盘的文件列表：每条一个 JSON，文件名取电路名。
+ * 同名电路自动追加序号，避免互相覆盖。
+ */
+export function buildCircuitFiles(circuits) {
+  const used = new Set();
+  return (Array.isArray(circuits) ? circuits : []).map((circuit) => {
+    const doc = toPlain(circuit) || {};
+    const base = safeFileName(doc.title || doc.id);
+    let name = `${base}.json`;
+    let n = 2;
+    while (used.has(name.toLowerCase())) name = `${base} (${n++}).json`;
+    used.add(name.toLowerCase());
+    return { name, content: JSON.stringify(doc, null, 2) };
+  });
+}
+
+/**
+ * 导出单条电路为 JSON 文件（回收站 / 任意电路通用）。
+ * 桌面端走主进程对话框选择保存目录；网页端直接触发浏览器下载。
+ */
+export async function exportCircuitFile(circuit) {
+  const [file] = buildCircuitFiles([circuit]);
+  if (!file) return { canceled: true, count: 0, fallback: false, dir: null, failed: [] };
+  if (bridge && typeof bridge.exportWorkFolder === 'function') {
+    return bridge.exportWorkFolder([file]);
+  }
+  downloadFiles([file]);
+  return { canceled: false, count: 1, fallback: true, dir: null, name: file.name };
+}
+
+/**
+ * 批量导出：只弹一次目录选择，把所有电路一次性写进同一个文件夹。
+ * 桌面端走主进程目录对话框；网页端用 File System Access API，不支持时降级为逐个下载。
+ */
+export async function exportCircuitFiles(circuits) {
+  const files = buildCircuitFiles(circuits);
+  if (!files.length) return { canceled: true, count: 0, fallback: false, dir: null, failed: [] };
+  return exportWorkFolder(files);
+}
+
 /** 不支持目录 API 时的降级：逐个下载 JSON（浏览器可能要求允许多个文件下载） */
 function downloadFiles(files) {
   files.forEach((file, i) => {

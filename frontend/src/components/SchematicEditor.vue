@@ -40,6 +40,7 @@ const selectedNote = ref(null); // 选中的说明文本卡片
 watch(selectedNet, (v) => { if (v == null) selectedSeg.value = null; });
 const armedType = ref(null);
 const armedNote = ref(false); // 「说明文本」放置模式
+const armedText = ref(false); // 「文字」放置模式（纯文字标注，可设颜色）
 const showGrid = ref(true);
 const locked = ref(false);
 const saving = ref(false);
@@ -206,6 +207,7 @@ function loadWork() {
   selectedNote.value = null;
   armedType.value = null;
   armedNote.value = false;
+  armedText.value = false;
   history.value = [];
   future.value = [];
   sim.clearActiveFaults();
@@ -219,6 +221,7 @@ watch(running, (r) => {
   tool.value = 'select';
   armedType.value = null;
   armedNote.value = false;
+  armedText.value = false;
   selected.value = null;
   selectedIds.value = [];
   selectedSegs.value = [];
@@ -231,6 +234,7 @@ watch(running, (r) => {
 function armType(id) {
   if (running.value) return;
   armedNote.value = false;
+  armedText.value = false;
   armedType.value = armedType.value === id ? null : id;
   tool.value = armedType.value ? 'place' : 'select';
   selectedNet.value = null;
@@ -240,16 +244,62 @@ function setTool(t) {
   tool.value = t;
   armedType.value = null;
   armedNote.value = false;
+  armedText.value = false;
 }
 /** 工具栏「说明文本」：进入放置模式，点画布落点即生成一张可编辑的说明卡片 */
 function armNote() {
   if (running.value) return;
   armedNote.value = !armedNote.value;
+  armedText.value = false;
   armedType.value = null;
   tool.value = armedNote.value ? 'place' : 'select';
   selectedNote.value = null;
   selectedNet.value = null;
   selected.value = null;
+}
+
+/** 文字颜色：新文字的默认色，同时用于「当前选中文字/说明」的一键换色 */
+const TEXT_COLOR_KEY = 'scj.text-color';
+const TEXT_COLORS = [
+  ['#182635', '默认深灰'],
+  ['#d0342c', '红'],
+  ['#e07a00', '橙'],
+  ['#b8860b', '金'],
+  ['#1f8f4e', '绿'],
+  ['#1668c7', '蓝'],
+  ['#7a3fc2', '紫'],
+  ['#8a94a6', '灰'],
+];
+const textColor = ref('#182635');
+try {
+  const saved = localStorage.getItem(TEXT_COLOR_KEY);
+  if (saved) textColor.value = saved;
+} catch (_) { /* 隐私模式等场景忽略 */ }
+
+/** 工具栏「文字」：进入放置模式，点画布落点即生成一段可设颜色的纯文字 */
+function armText() {
+  if (running.value) return;
+  armedText.value = !armedText.value;
+  armedNote.value = false;
+  armedType.value = null;
+  tool.value = armedText.value ? 'place' : 'select';
+  selectedNote.value = null;
+  selectedNet.value = null;
+  selected.value = null;
+}
+
+/** 改文字颜色：记住默认值；若当前已选中文字/说明卡片，一并换色 */
+function setTextColor(color) {
+  const v = String(color || '').trim();
+  if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) return;
+  textColor.value = v;
+  try { localStorage.setItem(TEXT_COLOR_KEY, v); } catch (_) { /* 忽略 */ }
+  const note = noteOfSelected.value;
+  if (note && !running.value) {
+    commit(() => {
+      note.color = v;
+    });
+  }
 }
 /* 工具栏「编辑元件」：聚焦右侧属性面板的编号输入框 */
 const labelInputRef = ref(null);
@@ -928,6 +978,34 @@ function onPlaceNote(p) {
     selectedNet.value = null;
   });
   armedNote.value = false;
+  armedText.value = false;
+  tool.value = 'select';
+  nextTick(() => noteTextInput.value?.focus());
+}
+
+/** 放置纯文字：没有底框的自由标注，默认使用当前文字颜色 */
+function onPlaceText(p) {
+  if (!draft.value || running.value) return;
+  if (!Array.isArray(draft.value.notes)) draft.value.notes = [];
+  const seq = draft.value.notes.length + 1;
+  const id = `T${Date.now().toString(36)}${seq}`;
+  commit(() => {
+    draft.value.notes.push({
+      id,
+      text: '',
+      x: p.x,
+      y: p.y,
+      w: 200,
+      fontSize: 16,
+      color: textColor.value,
+      plain: true,
+    });
+    selectedNote.value = id;
+    selected.value = null;
+    selectedNet.value = null;
+  });
+  armedText.value = false;
+  armedNote.value = false;
   tool.value = 'select';
   nextTick(() => noteTextInput.value?.focus());
 }
@@ -1262,6 +1340,11 @@ function onKey(e) {
           <button class="btn small" :class="{ active: tool === 'select' }" @click="setTool('select')">↖ 选择</button>
           <button class="btn small" :class="{ active: tool === 'wire' }" @click="setTool('wire')">✏️ 走线</button>
           <button class="btn small" :class="{ active: armedNote }" title="添加说明文字（可配图片）" @click="armNote">💬 说明</button>
+          <button class="btn small" :class="{ active: armedText }" title="添加文字标注（纯文字，可设置颜色）" @click="armText">🔤 文字</button>
+          <label class="text-color" title="文字颜色：对新添加的文字生效；选中已有文字/说明时立即换色">
+            <input type="color" :value="textColor" @change="setTextColor($event.target.value)" />
+            <span class="text-color-dot" :style="{ background: textColor }"></span>
+          </label>
           <button class="btn small" :disabled="(!selected && !selectedIds.length) || locked" @click="rotateSelected">旋转</button>
           <button class="btn small" :disabled="(!selected && !selectedIds.length) || locked" @click="deleteSelected">删除</button>
         </div>
@@ -1352,6 +1435,7 @@ function onKey(e) {
           :selected-seg="selectedSeg"
           :selected-note="selectedNote"
           :armed-note="armedNote"
+          :armed-text="armedText"
           :show-pins="!running"
           :armed-type="armedType"
           :wiring="tool === 'wire' && !running"
@@ -1369,6 +1453,7 @@ function onKey(e) {
           @note-move="onNoteMove"
           @note-delete="deleteNote"
           @place-note="onPlaceNote"
+          @place-text="onPlaceText"
           @edit-note="editNote"
           @edit-net-tag="editNetTag"
           @pin-click="onPinClick"
@@ -1441,23 +1526,44 @@ function onKey(e) {
           </div>
 
           <div v-else-if="noteOfSelected && !running" class="net-editor note-editor">
-            <div class="net-editor-title">说明文本</div>
+            <div class="net-editor-title">{{ noteOfSelected.plain ? '文字' : '说明文本' }}</div>
             <div class="net-editor-id">{{ noteOfSelected.id }}</div>
             <div class="field field-col">
-              <span>说明文字</span>
+              <span>{{ noteOfSelected.plain ? '文字内容' : '说明文字' }}</span>
               <textarea
                 ref="noteTextInput"
                 class="text-input note-textarea"
                 rows="5"
                 :value="noteTextDraft"
-                placeholder="输入说明文字，可换行（例如：按下 SB2，KM1 线圈得电并自锁）"
+                :placeholder="noteOfSelected.plain ? '输入文字，可换行' : '输入说明文字，可换行（例如：按下 SB2，KM1 线圈得电并自锁）'"
                 @input="onNoteTextInput"
                 @blur="onNoteTextBlur"
               ></textarea>
             </div>
+            <div class="field field-col">
+              <span>文字颜色</span>
+              <div class="color-swatches">
+                <button
+                  v-for="[c, name] in TEXT_COLORS"
+                  :key="c"
+                  class="color-swatch"
+                  :class="{ active: (noteOfSelected.color || textColor) === c }"
+                  :style="{ background: c }"
+                  :title="name"
+                  @click="setTextColor(c)"
+                ></button>
+                <input
+                  type="color"
+                  class="color-input"
+                  title="自定义颜色"
+                  :value="noteOfSelected.color || textColor"
+                  @change="setTextColor($event.target.value)"
+                />
+              </div>
+            </div>
             <div class="field"><span>文字宽度</span><input class="text-input" type="number" min="90" max="1200" step="10" :value="noteOfSelected.w || 240" @change="setNoteWidth" /></div>
             <div class="field"><span>字号</span><input class="text-input" type="number" min="10" max="28" step="1" :value="noteOfSelected.fontSize || 13" @change="setNoteFontSize" /></div>
-            <div class="field field-col">
+            <div v-if="!noteOfSelected.plain" class="field field-col">
               <span>配图</span>
               <div class="note-img-row">
                 <label class="btn small note-file">
@@ -1541,7 +1647,7 @@ function onKey(e) {
           </div>
 
           <div v-else-if="!running" class="build-tip">
-            {{ tool === 'wire' ? '走线：点母线接线点位或元件端子起线 → 空白处转弯 → 点端子/母线收线。中键拖动平移画布；双击导线可加线号。' : armedNote ? '说明文本：点击画布任意空白处放置说明卡片，可输入文字并配图。' : '从左侧元件库点击元件，再点击画布放置；双击导线可加线号；工具栏「💬 说明」可添加说明文字与图片。' }}
+            {{ tool === 'wire' ? '走线：点母线接线点位或元件端子起线 → 空白处转弯 → 点端子/母线收线。中键拖动平移画布；双击导线可加线号。' : armedNote ? '说明文本：点击画布任意空白处放置说明卡片，可输入文字并配图。' : armedText ? '文字：点击画布任意空白处放置一段纯文字，可在右侧面板或工具栏取色器设置颜色。' : '从左侧元件库点击元件，再点击画布放置；双击导线可加线号；工具栏「💬 说明」添加说明卡片、「🔤 文字」添加可设颜色的纯文字。' }}
           </div>
 
           <template v-if="!running">
